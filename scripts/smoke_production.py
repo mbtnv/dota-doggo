@@ -61,7 +61,7 @@ def main():
             compose("config", "--quiet")
             compose("up", "-d", "--wait", "--wait-timeout", "90")
             assert sql("SELECT count(*) FROM tracked_topics") == "0"
-            assert sql("SELECT max(version_id) FROM goose_db_version WHERE is_applied") == "2"
+            assert sql("SELECT max(version_id) FROM goose_db_version WHERE is_applied") == "3"
             print("PASS VPS Compose initializes a fresh database and becomes ready", flush=True)
 
             http("/updates", {"text": "/track 123 Fixture"})

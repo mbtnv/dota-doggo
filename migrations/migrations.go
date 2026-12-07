@@ -18,13 +18,16 @@ import (
 )
 
 const LegacyRevision = "20260505_000004"
-const CurrentVersion int64 = 2
+const CurrentVersion int64 = 3
 
 //go:embed schema.sql
 var schemaSQL string
 
 //go:embed deliveries.sql
 var deliveriesSQL string
+
+//go:embed poll_watch.sql
+var pollWatchSQL string
 
 var tables = []string{"tracked_topics", "players", "topic_players", "player_matches", "report_runs", "topic_runtime_state", "constant_entries", "alembic_version"}
 
@@ -59,6 +62,11 @@ func provider(db *sql.DB) (*goose.Provider, error) {
 			return err
 		}}, &goose.GoFunc{RunTx: func(context.Context, *sql.Tx) error {
 			return errors.New("delivery progress cannot be dropped; restore a verified backup instead")
+		}}), goose.NewGoMigration(3, &goose.GoFunc{RunTx: func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, pollWatchSQL)
+			return err
+		}}, &goose.GoFunc{RunTx: func(context.Context, *sql.Tx) error {
+			return errors.New("poll alert state cannot be dropped; restore a verified backup instead")
 		}})))
 }
 
@@ -156,6 +164,9 @@ func validateExisting(ctx context.Context, tx *sql.Tx, version int64) error {
 	if version >= 2 {
 		selectedTables = append(selectedTables, "report_deliveries", "match_deliveries")
 	}
+	if version >= 3 {
+		selectedTables = append(selectedTables, "topic_poll_watch")
+	}
 	actual, err := snapshot(ctx, tx, original, selectedTables)
 	if err != nil {
 		return err
@@ -173,6 +184,11 @@ func validateExisting(ctx context.Context, tx *sql.Tx, version int64) error {
 	}
 	if version >= 2 {
 		if _, err := tx.ExecContext(ctx, deliveriesSQL); err != nil {
+			return err
+		}
+	}
+	if version >= 3 {
+		if _, err := tx.ExecContext(ctx, pollWatchSQL); err != nil {
 			return err
 		}
 	}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"html"
 	"strconv"
-	"strings"
 	"time"
 
 	"dota-doggo/internal/domain"
@@ -374,80 +373,20 @@ func (h *Handler) status(ctx context.Context, t domain.Topic, players []domain.P
 	if err != nil {
 		return err
 	}
-	thread := "основной чат"
-	if t.ThreadID != nil {
-		thread = strconv.FormatInt(*t.ThreadID, 10)
-	}
-	pollState := "включён"
-	if t.Paused {
-		pollState = "приостановлен"
-	}
-	lines := []string{fmt.Sprintf("Чат: %d · Тема: %s\nЧасовой пояс: %s · Опрос: %s\nИгроков: %d · Записей: %d · Уникальных матчей: %d", t.ChatID, thread, html.EscapeString(t.Timezone), pollState, len(players), overview.TotalRows, overview.UniqueMatches)}
-	stamp := func(at *time.Time) string {
-		if at == nil {
-			return "ещё не было"
-		}
-		return format.Datetime(*at, t.Timezone)
-	}
-	lines = append(lines, "Последний матч: "+stamp(overview.LastEnd), "Опрос начат: "+stamp(runtime.StartedAt), "Опрос завершён: "+stamp(runtime.FinishedAt), "Успешный опрос: "+stamp(runtime.SucceededAt))
-	if t.Title != nil {
-		lines = append(lines, "Название: "+html.EscapeString(*t.Title))
-	}
-	if !t.CreatedAt.IsZero() {
-		lines = append(lines, "Создан: "+format.Datetime(t.CreatedAt, t.Timezone))
+	now := time.Now()
+	if h.Now != nil {
+		now = h.Now()
 	}
 	interval := h.PollInterval
 	if interval <= 0 {
 		interval = 15 * time.Minute
 	}
-	lines = append(lines, "Интервал опроса: "+interval.String())
-	inFlight := runtime.StartedAt != nil && (runtime.FinishedAt == nil || runtime.FinishedAt.Before(*runtime.StartedAt))
-	switch {
-	case t.Paused:
-		lines = append(lines, "Следующий опрос: на паузе")
-	case inFlight:
-		lines = append(lines, "Опрос выполняется")
-	case runtime.FinishedAt != nil:
-		// The serial worker waits after the entire cycle. This topic's finish
-		// is a lower bound, not a promise of an exact schedule.
-		lines = append(lines, "Следующий опрос: не раньше "+format.Datetime(runtime.FinishedAt.Add(interval), t.Timezone))
-	default:
-		lines = append(lines, "Следующий опрос: первый цикл worker")
+	parts, err := format.StatusParts(t, players, overview, runtime, reports, now, interval)
+	if err != nil {
+		return err
 	}
-	if runtime.StartedAt != nil && runtime.FinishedAt != nil && !inFlight {
-		lines = append(lines, "Длительность опроса: "+runtime.FinishedAt.Sub(*runtime.StartedAt).Round(time.Second).String())
-	}
-	if runtime.Error != nil {
-		lines = append(lines, "Ошибка: "+html.EscapeString(*runtime.Error))
-	}
-	if len(players) > 0 {
-		lines = append(lines, "<b>История игроков</b>")
-	}
-	for _, p := range players {
-		cursor := "не инициализирован"
-		if p.LastSeenMatchID != nil {
-			cursor = strconv.FormatInt(*p.LastSeenMatchID, 10)
-		}
-		lines = append(lines, fmt.Sprintf("%s (%d): cursor %s", html.EscapeString(p.Label()), p.AccountID, cursor))
-	}
-	if len(reports) > 0 {
-		lines = append(lines, "<b>Последние отчёты</b>")
-	}
-	for _, r := range reports {
-		lines = append(lines, fmt.Sprintf("Отчёт %s (%s): %s · %s — %s", html.EscapeString(r.Period), html.EscapeString(r.Trigger), format.Datetime(r.CreatedAt, t.Timezone), format.Datetime(r.Start, t.Timezone), format.Datetime(r.End, t.Timezone)))
-	}
-	now := time.Now()
-	if h.Now != nil {
-		now = h.Now()
-	}
-	for _, period := range []domain.Period{domain.Day, domain.Week, domain.Month} {
-		start, end, err := period.Bounds(now, t.Timezone, true)
-		if err != nil {
-			return err
-		}
-		lines = append(lines, fmt.Sprintf("Период автоотчёта %s: %s — %s", period, format.Datetime(start, t.Timezone), format.Datetime(end, t.Timezone)))
-	}
-	return h.reply(ctx, t, "status", strings.Join(lines, "\n"))
+	_, err = h.Telegram.SendMessageParts(ctx, t, parts)
+	return err
 }
 
 func (h *Handler) reply(ctx context.Context, topic domain.Topic, command, text string) error {

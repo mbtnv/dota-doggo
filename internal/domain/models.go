@@ -60,7 +60,15 @@ type Match struct {
 func (m Match) IsWin() bool             { return m.RadiantWin == (m.PlayerSlot < 128) }
 func (m Match) Duration() time.Duration { return m.EndTime.Sub(m.StartTime) }
 
+// PollCutoff allows three configured intervals for a topic to succeed.
+func PollCutoff(now time.Time, interval time.Duration) time.Time {
+	return now.Add(-interval).Add(-interval).Add(-interval)
+}
+
 type RuntimeStatus struct {
+	// WatchSince is the latest of topic creation, resumption and poll success.
+	WatchSince                         time.Time
+	ResumedAt                          *time.Time
 	StartedAt, FinishedAt, SucceededAt *time.Time
 	Error                              *string
 }

@@ -51,7 +51,10 @@ func (s *Store) SetTimezone(ctx context.Context, id int64, zone string) error {
 	return err
 }
 func (s *Store) SetPaused(ctx context.Context, id int64, paused bool) error {
-	_, err := s.db.Exec(ctx, "UPDATE tracked_topics SET is_paused=$2 WHERE id=$1", id, paused)
+	_, err := s.db.Exec(ctx, `WITH changed AS (
+		UPDATE tracked_topics SET is_paused=$2 WHERE id=$1 AND is_paused<>$2 RETURNING id,is_paused)
+		INSERT INTO topic_poll_watch(topic_id,resumed_at) SELECT id,now() FROM changed WHERE NOT is_paused
+		ON CONFLICT(topic_id) DO UPDATE SET resumed_at=EXCLUDED.resumed_at,alerted_for=NULL`, id, paused)
 	return err
 }
 

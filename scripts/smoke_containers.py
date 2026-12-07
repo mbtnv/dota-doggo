@@ -126,6 +126,16 @@ def main():
         assert "worker" in docker("logs", second).stderr.lower()
         results["checks"].append("duplicate worker rejected")
 
+        # Eight seconds spans a five-second lock-monitor tick plus the old
+        # two-second timeout, while remaining within the new ten-second budget.
+        docker("pause", db)
+        try:
+            time.sleep(8)
+        finally:
+            docker("unpause", db)
+        wait_for(lambda: healthy(worker, "worker"), "worker survives transient database stall")
+        results["checks"].append("worker retains its lock through an eight-second PostgreSQL stall")
+
         http("/control", {"phase": "block_recent"})
         before = http("/observations")["requests"].get("GET /api/players/123/recentMatches", 0)
         wait_for(lambda: http("/observations")["requests"].get("GET /api/players/123/recentMatches", 0) > before, "blocked in-flight request")
@@ -134,8 +144,17 @@ def main():
         replacement = start("replacement-worker", *options, command=["worker"])
         wait_for(lambda: healthy(replacement, "worker"), "lock released after SIGTERM")
         stop(replacement)
+        # Leave the bot running with no worker for its periodic check. The
+        # fixture poll interval is 0.6s, the production check runs every minute.
+        wait_for(lambda: sql("SELECT count(*) FROM topic_poll_watch w JOIN topic_runtime_state s "
+                             "ON w.topic_id=s.topic_id WHERE w.alerted_for=s.last_poll_succeeded_at") == "1",
+                 "bot alerts after worker stops", timeout=75)
+        http("/updates", {"text": "/status"})
+        wait_for(lambda: any("Опросы задерживаются" in m["text"] and "<details>" in m["text"]
+                             for m in http("/observations")["messages"]), "rich status shows interrupted polling")
         stop(bot)
         results["checks"].append("SIGTERM cancels in-flight I/O, releases lock, closes polling")
+        results["checks"].append("independent Telegram alert and stale status with worker stopped")
 
         observed = http("/observations")
         assert all(str(m["chat_id"]) == "-100123" for m in observed["messages"])

@@ -50,6 +50,8 @@ func runBot(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	background, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	wg.Go(func() { jobs.Run(background) })
+	watch := bot.PollWatch{Pool: pool, Telegram: tg, Interval: cfg.PollInterval}
+	wg.Go(func() { watch.Run(background, log) })
 	wg.Go(func() {
 		runConstants(background, service.ConstantsCache{Repo: repo, API: api, Interval: cfg.ConstantsSyncInterval}, log)
 	})

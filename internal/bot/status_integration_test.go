@@ -36,7 +36,7 @@ func TestStatusShowsTopicScheduleDurationAndReportBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.Join(tg.messages, "\n")
-	for _, want := range []string{"Dota &lt;friends&gt;", "Создан:", "Интервал опроса: 5m0s", "Длительность опроса: 10s", "Следующий опрос: не раньше 2026-10-08 15:05", "Период автоотчёта day: 2026-10-07 00:00", "Период автоотчёта week:", "Период автоотчёта month:"} {
+	for _, want := range []string{"Dota &lt;friends&gt;", "Создан:", "Интервал опроса: 5 мин", "Длительность опроса: 10 с", "Следующий опрос: не раньше 2026-10-08 15:05", "Период автоотчёта day: 2026-10-07 00:00", "Период автоотчёта week:", "Период автоотчёта month:"} {
 		if !strings.Contains(text, want) {
 			t.Fatal(text, want)
 		}

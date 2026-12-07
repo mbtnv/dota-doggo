@@ -119,7 +119,7 @@ func TestVersionedSchemaStillValidated(t *testing.T) {
 
 func TestRejectsNewerGoVersion(t *testing.T) {
 	ctx, db, _ := testdb.Open(t, true)
-	if _, err := db.ExecContext(ctx, "INSERT INTO goose_db_version(version_id,is_applied) VALUES(3,true)"); err != nil {
+	if _, err := db.ExecContext(ctx, "INSERT INTO goose_db_version(version_id,is_applied) VALUES($1,true)", migrations.CurrentVersion+1); err != nil {
 		t.Fatal(err)
 	}
 	if err := migrations.Up(ctx, db); err == nil || !strings.Contains(err.Error(), "newer") {
@@ -172,7 +172,7 @@ func TestUpgradeBaselineOnePreservesDataAndDeliveryProgress(t *testing.T) {
 	if err := migrations.Up(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	if version, err := migrations.Version(ctx, db); err != nil || version != 2 {
+	if version, err := migrations.Version(ctx, db); err != nil || version != migrations.CurrentVersion {
 		t.Fatal(version, err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO report_deliveries(topic_id,period_type,period_start,period_end,parts,message_ids)
@@ -192,7 +192,7 @@ func TestUpgradeBaselineOnePreservesDataAndDeliveryProgress(t *testing.T) {
 }
 
 func TestDeliverySchemaStillValidated(t *testing.T) {
-	for _, mutation := range []string{"DROP TABLE match_deliveries", "ALTER TABLE report_deliveries DROP COLUMN message_ids"} {
+	for _, mutation := range []string{"DROP TABLE topic_poll_watch", "ALTER TABLE topic_poll_watch DROP COLUMN alerted_for", "DROP TABLE match_deliveries", "ALTER TABLE report_deliveries DROP COLUMN message_ids"} {
 		t.Run(mutation, func(t *testing.T) {
 			ctx, db, _ := testdb.Open(t, true)
 			if _, err := db.ExecContext(ctx, mutation); err != nil {
@@ -202,5 +202,32 @@ func TestDeliverySchemaStillValidated(t *testing.T) {
 				t.Fatal("accepted broken delivery schema", err)
 			}
 		})
+	}
+}
+
+func TestPollWatchUpgradesExistingVersionTwo(t *testing.T) {
+	ctx, db, _ := testdb.Open(t, true)
+	// Recreate the previous release's schema and a topic with an interrupted poll.
+	if _, err := db.ExecContext(ctx, `DROP TABLE topic_poll_watch;
+		DELETE FROM goose_db_version WHERE version_id=3;
+		INSERT INTO tracked_topics(id,telegram_chat_id,timezone,created_at) VALUES(1,-100,'UTC',now()-interval '1 day');
+		INSERT INTO topic_runtime_state(topic_id,last_poll_started_at,last_poll_succeeded_at,created_at,updated_at)
+		VALUES(1,now()-interval '1 hour',now()-interval '2 hours',now(),now())`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO topic_poll_watch(topic_id,alerted_for)
+		SELECT topic_id,last_poll_succeeded_at FROM topic_runtime_state WHERE topic_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var intact bool
+	if err := db.QueryRowContext(ctx, `SELECT w.alerted_for=r.last_poll_succeeded_at AND r.last_poll_started_at>w.alerted_for
+		FROM topic_poll_watch w JOIN topic_runtime_state r USING(topic_id) WHERE topic_id=1`).Scan(&intact); err != nil || !intact {
+		t.Fatal("lost poll or alert state", intact, err)
 	}
 }

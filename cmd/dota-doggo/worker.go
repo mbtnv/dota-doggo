@@ -55,7 +55,7 @@ func runWorker(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	background, cancel := context.WithCancelCause(ctx)
 	var wg sync.WaitGroup
 	check := func(ctx context.Context) error {
-		pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		if err := guard.Ping(pingCtx); err != nil {
 			if ctx.Err() != nil {
@@ -65,12 +65,10 @@ func runWorker(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		return nil
 	}
-	monitor, err := health.Start(background, cfg.HealthAddr, "worker", func(ctx context.Context) error {
-		if err := check(ctx); err != nil {
-			return err
-		}
-		return pool.Ping(ctx)
-	})
+	// The background monitor owns the lock check even while idle. An HTTP
+	// probe has a shorter deadline; canceling a query on the dedicated pgx
+	// session there could close the very connection holding the lock.
+	monitor, err := health.Start(background, cfg.HealthAddr, "worker", pool.Ping)
 	if err != nil {
 		cancel(nil)
 		return err

@@ -10,14 +10,47 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const pollStateFrom = ` FROM tracked_topics t
+	LEFT JOIN topic_runtime_state r ON r.topic_id=t.id
+	LEFT JOIN topic_poll_watch w ON w.topic_id=t.id `
+const watchSince = "GREATEST(t.created_at,r.last_poll_succeeded_at,w.resumed_at)"
+const pollAlertDue = `NOT t.is_paused AND EXISTS(SELECT 1 FROM topic_players p WHERE p.topic_id=t.id)
+	AND ` + watchSince + ` <= $1 AND w.alerted_for IS DISTINCT FROM ` + watchSince
+
 func (s *Store) Runtime(ctx context.Context, topicID int64) (domain.RuntimeStatus, error) {
 	var state domain.RuntimeStatus
-	err := s.db.QueryRow(ctx, "SELECT last_poll_started_at,last_poll_finished_at,last_poll_succeeded_at,last_poll_error FROM topic_runtime_state WHERE topic_id=$1", topicID).Scan(&state.StartedAt, &state.FinishedAt, &state.SucceededAt, &state.Error)
+	row := s.db.QueryRow(ctx, `SELECT r.last_poll_started_at,r.last_poll_finished_at,r.last_poll_succeeded_at,
+		r.last_poll_error,w.resumed_at,`+watchSince+pollStateFrom+"WHERE t.id=$1", topicID)
+	err := row.Scan(&state.StartedAt, &state.FinishedAt, &state.SucceededAt, &state.Error, &state.ResumedAt, &state.WatchSince)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return state, nil
 	}
 	return state, err
 }
+
+func (s *Store) DuePollAlerts(ctx context.Context, cutoff time.Time) ([]domain.Topic, error) {
+	rows, err := s.db.Query(ctx, "SELECT t.id,t.telegram_chat_id,t.telegram_thread_id"+pollStateFrom+"WHERE "+pollAlertDue+" ORDER BY t.id", cutoff)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Topic, error) {
+		var topic domain.Topic
+		err := row.Scan(&topic.ID, &topic.ChatID, &topic.ThreadID)
+		return topic, err
+	})
+}
+
+// ClaimPollAlert only serializes senders on the watch row, independently
+// of the worker's topic and player locks. A failed send rolls back the claim.
+func (s *Store) ClaimPollAlert(ctx context.Context, topicID int64, cutoff time.Time) (bool, error) {
+	tag, err := s.db.Exec(ctx, `INSERT INTO topic_poll_watch(topic_id,alerted_for)
+		SELECT t.id,`+watchSince+pollStateFrom+"WHERE t.id=$2 AND "+pollAlertDue+`
+		ON CONFLICT(topic_id) DO UPDATE SET alerted_for=EXCLUDED.alerted_for
+		WHERE (topic_poll_watch.alerted_for IS NULL OR topic_poll_watch.alerted_for < EXCLUDED.alerted_for)
+		AND (topic_poll_watch.resumed_at IS NULL OR topic_poll_watch.resumed_at <= EXCLUDED.alerted_for)`, cutoff, topicID)
+	return tag.RowsAffected() == 1, err
+}
+
 func (s *Store) MarkStarted(ctx context.Context, topicID int64, at time.Time) error {
 	_, err := s.db.Exec(ctx, `INSERT INTO topic_runtime_state(topic_id,last_poll_started_at,created_at,updated_at)
 	 VALUES($1,$2,now(),now()) ON CONFLICT(topic_id) DO UPDATE SET last_poll_started_at=$2,last_poll_error=NULL,updated_at=now()`, topicID, at)
