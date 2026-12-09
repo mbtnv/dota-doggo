@@ -2,9 +2,13 @@ package main
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,24 +19,14 @@ import (
 	"dota-doggo/internal/service"
 	"dota-doggo/internal/store/postgres"
 	"dota-doggo/internal/telegram"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func runWorker(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if cfg.DBMaxConns < 2 {
 		return errors.New("worker requires DB_MAX_CONNS >= 2 (one dedicated lock session)")
 	}
-	pool, err := openApplicationDB(ctx, cfg)
-	if err != nil {
-		return err
-	}
-	defer pool.Close()
-	startup, cancelStartup := context.WithTimeout(ctx, 10*time.Second)
-	guard, err := postgres.LockWorker(startup, pool)
-	cancelStartup()
-	if err != nil {
-		return err
-	}
-	defer guard.Close()
 	api, err := opendota.New(opendota.Options{BaseURL: cfg.OpenDotaBaseURL, APIKey: cfg.OpenDotaAPIKey, MaxAttempts: cfg.OpenDotaMaxRetries, Backoff: cfg.RetryBackoff})
 	if err != nil {
 		return err
@@ -43,25 +37,97 @@ func runWorker(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer tg.Close()
-	identityCtx, cancelIdentity := context.WithTimeout(ctx, time.Minute)
-	me, err := tg.Me(identityCtx)
-	cancelIdentity()
-	if err != nil {
-		return err
+	// Reuse the validated pool and API clients across lock sessions. Only
+	// cold startup needs schema validation and a Telegram identity check.
+	var pool *pgxpool.Pool
+	defer func() {
+		if pool != nil {
+			pool.Close()
+		}
+	}()
+	connect := func() (*postgres.WorkerLock, error) {
+		if pool == nil {
+			var err error
+			pool, err = openApplicationDB(ctx, cfg)
+			if err != nil {
+				return nil, err
+			}
+		}
+		lockCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return postgres.LockWorker(lockCtx, pool)
 	}
-	if !me.IsBot {
-		return errors.New("Telegram token does not identify a bot")
+
+	wasActive := false
+	for ctx.Err() == nil {
+		guard, err := connect()
+		if err == nil {
+			err = runWorkerSession(ctx, cfg, log, pool, guard, api, tg, !wasActive)
+			if !errors.Is(err, jobs.ErrLockLost) {
+				return err
+			}
+			wasActive = true
+		} else if !temporaryWorkerDBError(err) && !(wasActive && errors.Is(err, postgres.ErrWorkerActive)) {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		if ctx.Err() == nil {
+			const delay = 15 * time.Second
+			log.Warn("worker waiting to reconnect to PostgreSQL", "error", err, "retry_in", delay)
+			select {
+			case <-time.After(delay):
+			case <-ctx.Done():
+			}
+		}
+	}
+	return nil
+}
+
+// A rejected password or incompatible schema requires operator intervention.
+func temporaryWorkerDBError(err error) bool {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "57P01", "57P02", "57P03", "53300": // shutdown, recovery, or connection limit
+			return true
+		default:
+			return strings.HasPrefix(pgErr.Code, "08") // connection exception
+		}
+	}
+	var networkErr net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkErr) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, driver.ErrBadConn) || errors.Is(err, pgconn.ErrConnClosed)
+}
+
+// A session owns all work until its goroutines stop and its connection is
+// closed. The next session must obtain the advisory lock on a new connection.
+func runWorkerSession(ctx context.Context, cfg config.Config, log *slog.Logger, pool *pgxpool.Pool, guard *postgres.WorkerLock, api *opendota.Client, tg *telegram.Client, firstSession bool) error {
+	defer guard.Close()
+	if firstSession {
+		identityCtx, cancelIdentity := context.WithTimeout(ctx, time.Minute)
+		me, err := tg.Me(identityCtx)
+		cancelIdentity()
+		if err != nil {
+			return err
+		}
+		if !me.IsBot {
+			return errors.New("Telegram token does not identify a bot")
+		}
 	}
 	background, cancel := context.WithCancelCause(ctx)
 	var wg sync.WaitGroup
 	check := func(ctx context.Context) error {
-		pingCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
+		pingCtx, cancelPing := context.WithTimeout(ctx, 10*time.Second)
+		defer cancelPing()
 		if err := guard.Ping(pingCtx); err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("%w: %v", jobs.ErrLockLost, err)
+			lost := fmt.Errorf("%w: %v", jobs.ErrLockLost, err)
+			cancel(lost)
+			return lost
 		}
 		return nil
 	}

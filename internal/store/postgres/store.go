@@ -61,11 +61,13 @@ func InTx(ctx context.Context, pool *pgxpool.Pool, fn func(*Store) error) error 
 }
 
 // WorkerLock holds a dedicated session until Close; it never returns a locked
-// connection to the pool. Losing this connection must stop the worker.
+// connection to the pool. Losing this connection must stop the current session.
 type WorkerLock struct {
 	mu   sync.Mutex
 	conn *pgxpool.Conn
 }
+
+var ErrWorkerActive = errors.New("another worker is already active")
 
 const workerLockID int64 = 0x646f67676f
 
@@ -83,7 +85,7 @@ func LockWorker(ctx context.Context, pool *pgxpool.Pool) (*WorkerLock, error) {
 	}
 	if !locked {
 		conn.Release()
-		return nil, errors.New("another worker is already active")
+		return nil, ErrWorkerActive
 	}
 	return &WorkerLock{conn: conn}, nil
 }

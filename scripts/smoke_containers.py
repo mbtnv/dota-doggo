@@ -101,11 +101,40 @@ def main():
         wait_for(lambda: sql("SELECT count(*) FROM topic_players") == "1", "track")
         wait_for(lambda: sql("SELECT last_seen_match_id FROM topic_players") == "999", "initial cursor")
         assert not any("dotabuff.com/matches/999" in m["text"] for m in http("/observations")["messages"])
-        http("/control", {"phase": "new"})
+        # Exceed the lock timeout and make a match available during the
+        # outage. Docker's default restart policy here is "no".
+        def waiting_for_db(name):
+            return "worker waiting to reconnect to PostgreSQL" in docker("logs", name).stderr
+
+        original_start = docker("inspect", "--format", "{{.State.StartedAt}}", worker).stdout
+        # Queue a second PostgreSQL session on the worker's actual lock.
+        # It takes ownership when the interrupted session disconnects.
+        key = int(sql("SELECT (classid::bigint << 32) | objid::bigint FROM pg_locks "
+                      "WHERE locktype='advisory' AND objsubid=1 AND granted"))
+        with subprocess.Popen(["docker", "exec", "-i", db, "psql", "-XqAt", "-U", "postgres", "-d", "doggo_smoke",
+                               "-v", "ON_ERROR_STOP=1"], stdin=subprocess.PIPE, text=True) as holder:
+            holder.stdin.write(f"SET statement_timeout='60s'; SELECT pg_advisory_lock({key});\n")
+            holder.stdin.flush()
+            wait_for(lambda: sql("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted") == "1",
+                     "second lock session queued")
+            docker("pause", db)
+            try:
+                wait_for(lambda: waiting_for_db(worker), "worker waits after losing its lock")
+                assert not healthy(worker, "worker")
+                http("/control", {"phase": "new"})
+            finally:
+                docker("unpause", db)
+            wait_for(lambda: "another worker is already active" in docker("logs", worker).stderr,
+                     "recovering worker waits for the other lock holder")
+            assert not healthy(worker, "worker")
+            assert sql("SELECT last_seen_match_id FROM topic_players") == "999"
+            assert not any("dotabuff.com/matches/1000" in m["text"] for m in http("/observations")["messages"])
+        wait_for(lambda: healthy(worker, "worker"), "new successful cycle after database recovery")
+        assert docker("inspect", "--format", "{{.State.StartedAt}}", worker).stdout == original_start
         wait_for(lambda: sql("SELECT last_seen_match_id FROM topic_players") == "1000", "new match notification")
         observed = http("/observations")
         assert sum("dotabuff.com/matches/1000" in m["text"] for m in observed["messages"]) == 1
-        results["checks"].append("track, silent initial sync, one new notification")
+        results["checks"].append("silent initial sync, lock loss, same process recovers and notifies the missed match once")
 
         http("/updates", {"text": "/report month"})
         wait_for(lambda: sql("SELECT count(*) FROM report_runs WHERE trigger_source='manual'") == "1", "manual report")
@@ -141,8 +170,15 @@ def main():
         wait_for(lambda: http("/observations")["requests"].get("GET /api/players/123/recentMatches", 0) > before, "blocked in-flight request")
         stop(worker)
         http("/control", {"phase": "new"})
+        docker("stop", db)
         replacement = start("replacement-worker", *options, command=["worker"])
-        wait_for(lambda: healthy(replacement, "worker"), "lock released after SIGTERM")
+        try:
+            wait_for(lambda: waiting_for_db(replacement), "cold startup waits for unavailable PostgreSQL")
+            assert not healthy(replacement, "worker")
+        finally:
+            docker("start", db)
+        wait_for(lambda: healthy(replacement, "worker"), "cold startup recovers and takes the released lock")
+        results["checks"].append("worker started during a database outage becomes ready after recovery")
         stop(replacement)
         # Leave the bot running with no worker for its periodic check. The
         # fixture poll interval is 0.6s, the production check runs every minute.
