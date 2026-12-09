@@ -22,6 +22,7 @@ type Repository interface {
 	RemovePlayer(context.Context, int64, string) (bool, error)
 	Players(context.Context, int64) ([]domain.Player, error)
 	Matches(context.Context, []int64, time.Time, time.Time) ([]domain.Match, error)
+	RankSummaries(context.Context, []int64, time.Time, time.Time) (map[int64]domain.RankSummary, error)
 	RecentMatches(context.Context, []int64, []int64, int) ([]domain.Match, error)
 	Overview(context.Context, []int64) (domain.MatchesOverview, error)
 	Runtime(context.Context, int64) (domain.RuntimeStatus, error)
@@ -160,7 +161,15 @@ func (h *Handler) execute(ctx context.Context, t domain.Topic, m telegram.Messag
 		if name != nil {
 			label = *name
 		}
-		return reply(fmt.Sprintf("Добавлен: <b>%s</b> (%d). Первый опрос сохранит историю без уведомлений.", html.EscapeString(label), id))
+		text := fmt.Sprintf("Добавлен: <b>%s</b> (%d). Первый опрос сохранит историю без уведомлений.", html.EscapeString(label), id)
+		if p.RankTier > 0 {
+			rank := format.RankName(p.RankTier)
+			if p.RankTier == 80 && p.LeaderboardRank > 0 {
+				rank += fmt.Sprintf(" #%d", p.LeaderboardRank)
+			}
+			text += "\nРанг по данным OpenDota: " + rank
+		}
+		return reply(text)
 	case "set_timezone":
 		if _, err := time.LoadLocation(args); args == "" || err != nil {
 			return reply("Неизвестная таймзона. Пример: Europe/Moscow")
@@ -286,21 +295,30 @@ func (h *Handler) execute(ctx context.Context, t domain.Topic, m telegram.Messag
 		if err != nil {
 			return err
 		}
-		matches, err := h.Repo.Matches(ctx, ids(selected), start, end)
+		playerIDs := ids(selected)
+		matches, err := h.Repo.Matches(ctx, playerIDs, start, end)
 		if err != nil {
 			return err
 		}
-		summaries := domain.TopicSummaries(selected, period, start, end, matches, command == "leaders" || period == domain.Day)
-		if len(summaries) == 0 {
-			return reply("Для выбранного периода данных нет.")
-		}
 		if command == "leaders" {
+			summaries := domain.TopicSummaries(selected, period, start, end, matches, true)
+			if len(summaries) == 0 {
+				return reply("Для выбранного периода данных нет.")
+			}
 			parts, err := format.LeaderParts(domain.Leaders(summaries, 10), period, t.Timezone)
 			if err != nil {
 				return err
 			}
 			_, err = h.Telegram.SendMessageParts(ctx, t, parts)
 			return err
+		}
+		ranks, err := h.Repo.RankSummaries(ctx, playerIDs, start, now)
+		if err != nil {
+			return err
+		}
+		summaries := domain.ReportSummaries(selected, period, start, end, matches, ranks)
+		if len(summaries) == 0 {
+			return reply("Для выбранного периода данных нет.")
 		}
 		constants, err := h.Repo.Constants(ctx)
 		if err != nil {

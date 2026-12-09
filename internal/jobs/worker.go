@@ -27,6 +27,7 @@ type Sender interface {
 type Worker struct {
 	Pool      *pgxpool.Pool
 	API       RecentAPI
+	Ranks     RankAPI
 	Sender    Sender
 	Formatter format.Formatter
 	Now       func() time.Time
@@ -196,10 +197,10 @@ func (w *Worker) pollTopic(ctx context.Context, topic domain.Topic, constants do
 }
 
 func (w *Worker) ReportsOnce(ctx context.Context, period domain.Period) error {
-	return w.reportsOnce(ctx, period, nil)
+	return w.reportsOnce(ctx, period, w.now(), nil)
 }
 
-func (w *Worker) reportsOnce(ctx context.Context, period domain.Period, outcomes map[int64]bool) error {
+func (w *Worker) reportsOnce(ctx context.Context, period domain.Period, now time.Time, outcomes map[int64]bool) error {
 	if !period.Valid() {
 		return errors.New("invalid report period")
 	}
@@ -212,7 +213,6 @@ func (w *Worker) reportsOnce(ctx context.Context, period domain.Period, outcomes
 	if err != nil {
 		return err
 	}
-	now := w.now()
 	var failures []error
 	for _, topic := range topics {
 		if err := w.check(ctx); err != nil {
@@ -254,11 +254,21 @@ func (w *Worker) Cycle(ctx context.Context) error {
 	if err != nil {
 		failures = append(failures, err)
 	}
+	now := w.now()
+	if w.Ranks != nil {
+		err := w.syncRanks(ctx, now)
+		if errors.Is(err, ErrLockLost) {
+			return errors.Join(append(failures, err)...)
+		}
+		if err != nil && ctx.Err() == nil && w.Log != nil {
+			w.Log.Warn("rank history refresh failed", "error", logging.Redact(err.Error(), w.Secrets...))
+		}
+	}
 	for _, period := range []domain.Period{domain.Day, domain.Week, domain.Month} {
 		if err := w.check(ctx); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		if err := w.reportsOnce(ctx, period, outcomes); err != nil {
+		if err := w.reportsOnce(ctx, period, now, outcomes); err != nil {
 			failures = append(failures, err)
 		}
 	}

@@ -34,9 +34,11 @@ func (id *accountID) UnmarshalJSON(b []byte) error {
 }
 
 type Profile struct {
-	AccountID int64
-	Name      string
-	URL       *string
+	AccountID       int64
+	Name            string
+	URL             *string
+	RankTier        int
+	LeaderboardRank int
 }
 
 // MatchData distinguishes missing optional metrics from real zero values.

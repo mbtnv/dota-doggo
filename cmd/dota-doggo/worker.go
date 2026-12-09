@@ -147,7 +147,7 @@ func runWorkerSession(ctx context.Context, cfg config.Config, log *slog.Logger, 
 		runConstants(background, service.ConstantsCache{Repo: postgres.New(pool), API: api, Interval: cfg.ConstantsSyncInterval}, log)
 	})
 	defer func() { cancel(nil); wg.Wait() }()
-	w := jobs.Worker{Pool: pool, API: api, Sender: tg, Log: log, Check: func(ctx context.Context) error {
+	w := jobs.Worker{Pool: pool, API: api, Ranks: api, Sender: tg, Log: log, Check: func(ctx context.Context) error {
 		err := check(ctx)
 		if err == nil {
 			monitor.Progress()

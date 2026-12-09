@@ -164,11 +164,16 @@ func (w *Worker) deliverReport(ctx context.Context, topicID, deliveryID int64, c
 					}
 				}
 				period := domain.Period(d.Period)
-				matches, err := tx.Matches(stepCtx, playerIDs(players), d.Start, d.End)
+				ids := playerIDs(players)
+				matches, err := tx.Matches(stepCtx, ids, d.Start, d.End)
 				if err != nil {
 					return err
 				}
-				summaries := domain.TopicSummaries(players, period, d.Start, d.End, matches, period == domain.Day)
+				ranks, err := tx.RankSummaries(stepCtx, ids, d.Start, d.End)
+				if err != nil {
+					return err
+				}
+				summaries := domain.ReportSummaries(players, period, d.Start, d.End, matches, ranks)
 				parts := []string{}
 				if len(summaries) > 0 {
 					parts, err = w.Formatter.ReportParts(summaries, period, constants, topic.Timezone)

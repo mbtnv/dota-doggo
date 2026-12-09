@@ -41,7 +41,7 @@ func TestEndpointsParametersAndMatchMetadata(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/players/123":
-			fmt.Fprint(w, `{"profile":{"account_id":"123","personaname":"Example","profileurl":null}}`)
+			fmt.Fprint(w, `{"profile":{"account_id":"123","personaname":"Example","profileurl":null},"rank_tier":80,"leaderboard_rank":82}`)
 		case "/api/players/123/recentMatches":
 			fmt.Fprint(w, `[]`)
 		case "/api/players/123/matches":
@@ -60,7 +60,7 @@ func TestEndpointsParametersAndMatchMetadata(t *testing.T) {
 	})
 	ctx := context.Background()
 	p, err := c.Profile(ctx, 123)
-	if err != nil || p.AccountID != 123 || p.Name != "Example" {
+	if err != nil || p.AccountID != 123 || p.Name != "Example" || p.RankTier != 80 || p.LeaderboardRank != 82 {
 		t.Fatalf("profile %#v: %v", p, err)
 	}
 	if _, err := c.RecentMatches(ctx, 123); err != nil {
@@ -79,6 +79,37 @@ func TestEndpointsParametersAndMatchMetadata(t *testing.T) {
 	}
 	if _, err := c.Constants(ctx, "heroes"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRankHistory(t *testing.T) {
+	for _, test := range []struct {
+		name, body string
+		count      int
+		wantErr    bool
+	}{
+		{"history", `[{"time":"2026-03-10T12:30:00.123Z","rank_tier":54},{"time":1773152700,"rank_tier":55}]`, 2, false},
+		{"empty", `[]`, 0, false},
+		{"null", `null`, 0, true},
+		{"invalid timestamp", `[{"time":"yesterday","rank_tier":54}]`, 0, true},
+		{"missing tier", `[{"time":"2026-03-10T12:30:00.123Z"}]`, 0, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client, _ := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/api/players/123/ratings" || r.URL.Query().Get("api_key") != "example-key" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				fmt.Fprint(w, test.body)
+			})
+			history, err := client.RankHistory(context.Background(), 123)
+			if (err != nil) != test.wantErr || len(history) != test.count {
+				t.Fatal(history, err)
+			}
+			if test.count == 2 && (history[0].ObservedAt.Nanosecond() != 123000000 || history[0].Tier != 54 ||
+				history[1].ObservedAt.Unix() != 1773152700 || history[1].Tier != 55) {
+				t.Fatal(history)
+			}
+		})
 	}
 }
 

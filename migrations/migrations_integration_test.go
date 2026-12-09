@@ -192,7 +192,7 @@ func TestUpgradeBaselineOnePreservesDataAndDeliveryProgress(t *testing.T) {
 }
 
 func TestDeliverySchemaStillValidated(t *testing.T) {
-	for _, mutation := range []string{"DROP TABLE topic_poll_watch", "ALTER TABLE topic_poll_watch DROP COLUMN alerted_for", "DROP TABLE match_deliveries", "ALTER TABLE report_deliveries DROP COLUMN message_ids"} {
+	for _, mutation := range []string{"DROP TABLE topic_poll_watch", "ALTER TABLE topic_poll_watch DROP COLUMN alerted_for", "DROP TABLE match_deliveries", "ALTER TABLE report_deliveries DROP COLUMN message_ids", "DROP TABLE player_rank_sync", "ALTER TABLE player_rank_history DROP CONSTRAINT player_rank_history_pkey"} {
 		t.Run(mutation, func(t *testing.T) {
 			ctx, db, _ := testdb.Open(t, true)
 			if _, err := db.ExecContext(ctx, mutation); err != nil {
@@ -209,7 +209,9 @@ func TestPollWatchUpgradesExistingVersionTwo(t *testing.T) {
 	ctx, db, _ := testdb.Open(t, true)
 	// Recreate the previous release's schema and a topic with an interrupted poll.
 	if _, err := db.ExecContext(ctx, `DROP TABLE topic_poll_watch;
-		DELETE FROM goose_db_version WHERE version_id=3;
+		DROP TABLE player_rank_history, player_rank_sync;
+		DROP INDEX ix_player_matches_ranked_activity;
+		DELETE FROM goose_db_version WHERE version_id>=3;
 		INSERT INTO tracked_topics(id,telegram_chat_id,timezone,created_at) VALUES(1,-100,'UTC',now()-interval '1 day');
 		INSERT INTO topic_runtime_state(topic_id,last_poll_started_at,last_poll_succeeded_at,created_at,updated_at)
 		VALUES(1,now()-interval '1 hour',now()-interval '2 hours',now(),now())`); err != nil {
@@ -229,5 +231,28 @@ func TestPollWatchUpgradesExistingVersionTwo(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT w.alerted_for=r.last_poll_succeeded_at AND r.last_poll_started_at>w.alerted_for
 		FROM topic_poll_watch w JOIN topic_runtime_state r USING(topic_id) WHERE topic_id=1`).Scan(&intact); err != nil || !intact {
 		t.Fatal("lost poll or alert state", intact, err)
+	}
+}
+
+func TestRankHistoryUpgradesVersionThree(t *testing.T) {
+	ctx, db, _ := testdb.Open(t, true)
+	if _, err := db.ExecContext(ctx, `DROP TABLE player_rank_history, player_rank_sync;
+		DROP INDEX ix_player_matches_ranked_activity;
+		DELETE FROM goose_db_version WHERE version_id=4;
+		INSERT INTO players(id,dota_account_id,display_name,created_at) VALUES(1,123,'Player',now())`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO player_rank_history VALUES(1,now(),54)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var tier int
+	if err := db.QueryRowContext(ctx, "SELECT rank_tier FROM player_rank_history WHERE player_id=1").Scan(&tier); err != nil || tier != 54 {
+		t.Fatal(tier, err)
 	}
 }

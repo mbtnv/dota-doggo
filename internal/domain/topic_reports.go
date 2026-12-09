@@ -6,6 +6,14 @@ import (
 )
 
 func TopicSummaries(players []Player, period Period, start, end time.Time, matches []Match, excludeEmpty bool) []Summary {
+	return topicSummaries(players, period, start, end, matches, nil, excludeEmpty)
+}
+
+func ReportSummaries(players []Player, period Period, start, end time.Time, matches []Match, ranks map[int64]RankSummary) []Summary {
+	return topicSummaries(players, period, start, end, matches, ranks, period == Day)
+}
+
+func topicSummaries(players []Player, period Period, start, end time.Time, matches []Match, ranks map[int64]RankSummary, excludeEmpty bool) []Summary {
 	byPlayer := make(map[int64][]Match)
 	for _, m := range matches {
 		byPlayer[m.PlayerID] = append(byPlayer[m.PlayerID], m)
@@ -13,7 +21,11 @@ func TopicSummaries(players []Player, period Period, start, end time.Time, match
 	var out []Summary
 	for _, p := range players {
 		s := Summarize(p, period, start, end, byPlayer[p.ID])
-		if !excludeEmpty || s.Matches > 0 {
+		rank, hasRank := ranks[p.ID]
+		if hasRank {
+			s.Rank = &rank
+		}
+		if !excludeEmpty || s.Matches > 0 || rank.Changes > 0 {
 			out = append(out, s)
 		}
 	}

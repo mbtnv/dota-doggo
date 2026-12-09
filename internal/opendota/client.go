@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dota-doggo/internal/domain"
 )
 
 const maxResponseBytes = 16 << 20
@@ -197,6 +199,8 @@ func (c *Client) Profile(ctx context.Context, id int64) (Profile, error) {
 			Name      string    `json:"personaname"`
 			URL       *string   `json:"profileurl"`
 		} `json:"profile"`
+		RankTier        int `json:"rank_tier"`
+		LeaderboardRank int `json:"leaderboard_rank"`
 	}
 	if err := c.get(ctx, fmt.Sprintf("/players/%d", id), nil, &payload); err != nil {
 		return Profile{}, err
@@ -205,8 +209,42 @@ func (c *Client) Profile(ctx context.Context, id int64) (Profile, error) {
 		return Profile{}, errors.New("OpenDota profile is unavailable")
 	}
 	p := payload.Profile
-	return Profile{AccountID: int64(p.AccountID), Name: p.Name, URL: p.URL}, nil
+	return Profile{AccountID: int64(p.AccountID), Name: p.Name, URL: p.URL, RankTier: payload.RankTier, LeaderboardRank: payload.LeaderboardRank}, nil
 }
+
+func (c *Client) RankHistory(ctx context.Context, id int64) ([]domain.RankPoint, error) {
+	if id <= 0 {
+		return nil, errors.New("invalid account ID")
+	}
+	var payload []struct {
+		Time json.RawMessage `json:"time"`
+		Tier int             `json:"rank_tier"`
+	}
+	if err := c.get(ctx, fmt.Sprintf("/players/%d/ratings", id), nil, &payload); err != nil {
+		return nil, err
+	}
+	if payload == nil {
+		return nil, errors.New("invalid OpenDota rank history")
+	}
+	points := make([]domain.RankPoint, 0, len(payload))
+	for _, row := range payload {
+		var observedAt time.Time
+		// The API currently sends ISO timestamps. Its schema also allows integers.
+		if err := json.Unmarshal(row.Time, &observedAt); err != nil {
+			var unix int64
+			if err := json.Unmarshal(row.Time, &unix); err != nil || unix <= 0 {
+				return nil, errors.New("invalid OpenDota rank history timestamp")
+			}
+			observedAt = time.Unix(unix, 0)
+		}
+		if observedAt.IsZero() || row.Tier <= 0 {
+			return nil, errors.New("invalid OpenDota rank history record")
+		}
+		points = append(points, domain.RankPoint{ObservedAt: observedAt.UTC(), Tier: row.Tier})
+	}
+	return points, nil
+}
+
 func (c *Client) RecentMatches(ctx context.Context, id int64) ([]MatchData, error) {
 	if id <= 0 {
 		return nil, errors.New("invalid account ID")

@@ -203,6 +203,10 @@ func (f *fixtureAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(map[string]any{"profile": map[string]any{"account_id": 123, "personaname": "Fixture", "profileurl": "https://www.dotabuff.com/players/123"}})
 		return
 	}
+	if path == "/api/players/123/ratings" {
+		respond([]any{})
+		return
+	}
 	if path == "/api/players/123/recentMatches" || path == "/api/players/123/matches" {
 		if f.phase == "block_recent" && strings.HasSuffix(path, "/recentMatches") {
 			f.mu.Unlock()

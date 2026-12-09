@@ -27,7 +27,7 @@ type fakeAPI struct {
 }
 
 func (*fakeAPI) Profile(_ context.Context, id int64) (opendota.Profile, error) {
-	return opendota.Profile{AccountID: id, Name: "Player <name>"}, nil
+	return opendota.Profile{AccountID: id, Name: "Player <name>", RankTier: 80, LeaderboardRank: 82}, nil
 }
 func (f *fakeAPI) RateLimits(context.Context, bool) (*opendota.RateLimits, error) {
 	return f.limits, nil
@@ -75,6 +75,9 @@ func TestCommandsPersistSettingsReportsAndRouteTopics(t *testing.T) {
 	command("/players", "пока нет")
 	command("/status", "не было")
 	command("/track https://www.dotabuff.com/players/123 mid <carry>", "mid &lt;carry&gt;")
+	if !strings.Contains(tg.messages[len(tg.messages)-1], "Титан #82") {
+		t.Fatal("current rank missing from tracking confirmation")
+	}
 	command("/track 123", "уже отслеживается")
 	command("/track 456 support", "Добавлен")
 	command("/track 789 empty", "Добавлен")
