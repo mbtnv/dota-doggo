@@ -72,3 +72,18 @@ func ids(players []domain.Player) []int64 {
 	}
 	return out
 }
+
+func countFilter(args string, fallback, maximum int) (int, string, string) {
+	head, tail := first(args)
+	if head == "" {
+		return fallback, "", ""
+	}
+	n, err := strconv.Atoi(head)
+	if err != nil {
+		return fallback, args, ""
+	}
+	if n < 1 || n > maximum {
+		return 0, "", "out of range"
+	}
+	return n, tail, ""
+}

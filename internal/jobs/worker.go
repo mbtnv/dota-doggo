@@ -65,6 +65,30 @@ func (w *Worker) PollOnce(ctx context.Context) error {
 	return err
 }
 
+type recentResult struct {
+	matches []domain.Match
+	err     error
+}
+
+func (w *Worker) fetchRecent(ctx context.Context, player domain.Player) ([]domain.Match, error) {
+	apiCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	recent, err := w.API.RecentMatches(apiCtx, player.AccountID)
+	if err != nil {
+		return nil, err
+	}
+	matches := make([]domain.Match, 0, len(recent))
+	for _, data := range recent {
+		m, err := data.Snapshot(player.ID)
+		if err != nil {
+			// Advancing past a malformed older match would hide it on recovery.
+			return nil, err
+		}
+		matches = append(matches, m)
+	}
+	return domain.NewMatches(matches, nil), nil
+}
+
 // Outcomes are per topic: a failed poll must not seal its report periods.
 func (w *Worker) pollOnce(ctx context.Context) (map[int64]bool, error) {
 	outcomes := map[int64]bool{}
@@ -77,6 +101,9 @@ func (w *Worker) pollOnce(ctx context.Context) (map[int64]bool, error) {
 	if err != nil {
 		return outcomes, err
 	}
+	// A player has one account across all topics. Share the immutable result
+	// (including errors and empty responses) only for this pass.
+	recent := make(map[int64]recentResult)
 	var failures []error
 	for _, topic := range topics {
 		if err := w.check(ctx); err != nil {
@@ -90,7 +117,7 @@ func (w *Worker) pollOnce(ctx context.Context) (map[int64]bool, error) {
 			failures = append(failures, err)
 			continue
 		}
-		err := w.pollTopic(ctx, topic, constants)
+		err := w.pollTopic(ctx, topic, constants, recent)
 		var message *string
 		if err != nil {
 			text := logging.Redact(err.Error(), w.Secrets...)
@@ -109,91 +136,83 @@ func (w *Worker) pollOnce(ctx context.Context) (map[int64]bool, error) {
 	return outcomes, errors.Join(failures...)
 }
 
-func (w *Worker) pollTopic(ctx context.Context, topic domain.Topic, constants domain.Constants) error {
+func (w *Worker) pollTopic(ctx context.Context, topic domain.Topic, constants domain.Constants, recent map[int64]recentResult) error {
 	repo := postgres.New(w.Pool)
 	players, err := repo.Players(ctx, topic.ID)
 	if err != nil {
 		return err
 	}
-	loaded := map[int64][]domain.Match{}
+	polled := make(map[int64]bool, len(players))
 	var failures []error
 	for _, player := range players {
 		if err := w.check(ctx); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
-		apiCtx, cancel := context.WithTimeout(ctx, time.Minute)
-		recent, err := w.API.RecentMatches(apiCtx, player.AccountID)
-		cancel()
-		if err != nil {
-			failures = append(failures, fmt.Errorf("player %d: %w", player.AccountID, err))
+		result, ok := recent[player.ID]
+		if !ok {
+			result.matches, result.err = w.fetchRecent(ctx, player)
+			recent[player.ID] = result
+		}
+		if result.err != nil {
+			failures = append(failures, fmt.Errorf("player %d: %w", player.AccountID, result.err))
 			continue
 		}
-		var matches []domain.Match
-		for _, data := range recent {
-			m, snapshotErr := data.Snapshot(player.ID)
-			if snapshotErr != nil {
-				err = snapshotErr
-				break
-			}
-			matches = append(matches, m)
-		}
-		// Keep this player's cursor unchanged if any row is malformed. Advancing
-		// past a malformed older match would otherwise hide it on the next poll.
-		if err != nil {
-			failures = append(failures, fmt.Errorf("player %d: %w", player.AccountID, err))
-			continue
-		}
-		loaded[player.ID] = domain.NewMatches(matches, nil)
+		polled[player.ID] = true
 	}
-	// Persist history and initialize only still-tracked players. Read cursors
-	// after locking, since resync may have advanced them during API loading.
-	var order []int64
-	stateCtx, cancelState := context.WithTimeout(ctx, time.Minute)
-	err = postgres.WithinTopic(stateCtx, w.Pool, topic.ID, func(tx *postgres.Store, current domain.Topic) error {
-		if current.Paused {
-			return nil
-		}
-		players, err := tx.Players(stateCtx, current.ID)
-		if err != nil {
-			return err
-		}
-		for _, player := range players {
-			matches, ok := loaded[player.ID]
-			if !ok {
-				continue
-			}
-			if _, err := tx.SaveMatches(stateCtx, matches); err != nil {
-				return err
-			}
-			if player.LastSeenMatchID == nil && len(matches) > 0 {
-				if err := tx.AdvanceCursor(stateCtx, current.ID, player.ID, matches[len(matches)-1].ID); err != nil {
-					return err
-				}
-				// This player's first nonempty poll must remain silent, even if
-				// another topic has already stored newer games in shared history.
-				delete(loaded, player.ID)
-			}
-		}
-		loadedIDs := make([]int64, 0, len(loaded))
-		for id := range loaded {
-			loadedIDs = append(loadedIDs, id)
-		}
-		order, err = tx.PendingMatchIDs(stateCtx, current.ID, loadedIDs)
-		if err != nil {
-			return err
-		}
-		return w.check(stateCtx)
-	})
-	cancelState()
+	order, err := w.savePoll(ctx, topic.ID, recent, polled)
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
 	for _, id := range order {
-		if err := w.deliverMatch(ctx, topic.ID, id, loaded, constants); err != nil {
+		if err := w.deliverMatch(ctx, topic.ID, id, polled, constants); err != nil {
 			return errors.Join(append(failures, err)...)
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// savePoll rechecks tracked players and cursors under the topic lock. A
+// concurrent resync may have advanced a cursor during the OpenDota request.
+// Initializing a cursor excludes that player from delivery for this topic only.
+func (w *Worker) savePoll(ctx context.Context, topicID int64, recent map[int64]recentResult, polled map[int64]bool) ([]int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	var order []int64
+	err := postgres.WithinTopic(ctx, w.Pool, topicID, func(tx *postgres.Store, current domain.Topic) error {
+		if current.Paused {
+			return nil
+		}
+		players, err := tx.Players(ctx, current.ID)
+		if err != nil {
+			return err
+		}
+		var loadedIDs []int64
+		for _, player := range players {
+			if !polled[player.ID] {
+				continue
+			}
+			matches := recent[player.ID].matches
+			if _, err := tx.SaveMatches(ctx, matches); err != nil {
+				return err
+			}
+			if player.LastSeenMatchID != nil {
+				loadedIDs = append(loadedIDs, player.ID)
+				continue
+			}
+			delete(polled, player.ID)
+			if len(matches) > 0 {
+				if err := tx.AdvanceCursor(ctx, current.ID, player.ID, matches[len(matches)-1].ID); err != nil {
+					return err
+				}
+			}
+		}
+		order, err = tx.PendingMatchIDs(ctx, current.ID, loadedIDs)
+		if err != nil {
+			return err
+		}
+		return w.check(ctx)
+	})
+	return order, err
 }
 
 func (w *Worker) ReportsOnce(ctx context.Context, period domain.Period) error {

@@ -47,7 +47,13 @@ type historyRepo struct {
 	cursor  int64
 }
 
-func (r *historyRepo) SaveMatches(_ context.Context, matches []domain.Match) (int, error) {
+func (r *historyRepo) commit(ctx context.Context, _, _ int64, matches []domain.Match, cursor int64) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if r.matches == nil {
+		r.matches = make(map[int64]domain.Match)
+	}
 	n := 0
 	for _, m := range matches {
 		if _, ok := r.matches[m.ID]; !ok {
@@ -55,19 +61,25 @@ func (r *historyRepo) SaveMatches(_ context.Context, matches []domain.Match) (in
 		}
 		r.matches[m.ID] = m
 	}
+	r.cursor = max(r.cursor, cursor)
 	return n, nil
 }
-func (r *historyRepo) AdvanceCursor(_ context.Context, _, _ int64, id int64) error {
-	r.cursor = max(r.cursor, id)
-	return nil
+
+func TestHistoryRequiresAtomicCommit(t *testing.T) {
+	api := &historyAPI{}
+	h := History{API: api}
+	if _, err := h.Sync(context.Background(), 1, domain.Player{}, 7, nil); err == nil || len(api.offsets) != 0 {
+		t.Fatal("resync started without a commit function")
+	}
 }
+
 func TestHistoryEnrichesRepeatsAndKeepsSuccessOnPartialFailure(t *testing.T) {
 	m := historyMatch(t, 100)
 	n := historyMatch(t, 99)
 	bad := opendota.MatchData{MatchID: ref(int64(98))}
 	api := &historyAPI{pages: map[int][]opendota.MatchData{0: {m, n, bad}}, details: map[int64][]opendota.MatchData{100: {m}}, detailErr: map[int64]error{99: errors.New("detail unavailable"), 98: errors.New("detail unavailable")}}
-	repo := &historyRepo{matches: map[int64]domain.Match{}}
-	h := History{API: api, Repo: repo}
+	repo := &historyRepo{}
+	h := History{API: api, Commit: repo.commit}
 	result, err := h.Sync(context.Background(), 1, domain.Player{ID: 41, AccountID: 123}, 7, nil)
 	if err != nil || result != (HistoryResult{Fetched: 3, Inserted: 2, Failed: 2}) || repo.cursor != 100 || repo.matches[100].HeroDamage != 30000 {
 		t.Fatal(result, repo, err)
@@ -86,8 +98,7 @@ func TestHistoryPaginationCancellationAndRepeatedPage(t *testing.T) {
 		details[int64(1000-i)] = []opendota.MatchData{page[i]}
 	}
 	api := &historyAPI{pages: map[int][]opendota.MatchData{0: page, 100: page}, details: details}
-	repo := &historyRepo{matches: map[int64]domain.Match{}}
-	h := History{API: api, Repo: repo}
+	h := History{API: api, Commit: new(historyRepo).commit}
 	result, err := h.Sync(context.Background(), 1, domain.Player{ID: 41, AccountID: 123}, 7, nil)
 	if err == nil || result.Fetched != 100 || api.detailCalls != 100 || len(api.offsets) != 2 {
 		t.Fatal(result, api, err)

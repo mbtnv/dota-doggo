@@ -9,6 +9,7 @@ import (
 
 	"dota-doggo/internal/domain"
 	"dota-doggo/internal/store/postgres"
+	"dota-doggo/internal/telegram"
 	"dota-doggo/internal/testdb"
 )
 
@@ -32,7 +33,8 @@ func TestStatusShowsTopicScheduleDurationAndReportBounds(t *testing.T) {
 	}
 	tg := &fakeTelegram{}
 	h := Handler{Repo: repo, Telegram: tg, PollInterval: 5 * time.Minute, Now: func() time.Time { return now }}
-	if err := h.status(ctx, topic, nil); err != nil {
+	m := telegram.Message{Chat: telegram.Chat{ID: topic.ChatID, Type: "group"}, Text: "/status"}
+	if err := h.Handle(ctx, m); err != nil {
 		t.Fatal(err)
 	}
 	text := strings.Join(tg.messages, "\n")
@@ -44,14 +46,16 @@ func TestStatusShowsTopicScheduleDurationAndReportBounds(t *testing.T) {
 	if err := repo.MarkStarted(ctx, topic.ID, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.status(ctx, topic, nil); err != nil {
+	if err := h.Handle(ctx, m); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(tg.messages[len(tg.messages)-1], "Опрос выполняется") {
 		t.Fatal(tg.messages)
 	}
-	topic.Paused = true
-	if err := h.status(ctx, topic, nil); err != nil {
+	if err := repo.SetPaused(ctx, topic.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Handle(ctx, m); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(tg.messages[len(tg.messages)-1], "Следующий опрос: на паузе") {

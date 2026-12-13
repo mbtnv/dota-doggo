@@ -43,7 +43,7 @@ func runBot(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return errors.New("Telegram token does not identify a bot")
 	}
 	repo := postgres.New(pool)
-	history := service.History{API: api, Repo: repo, Commit: func(ctx context.Context, topicID, playerID int64, matches []domain.Match, cursor int64) (int, error) {
+	history := service.History{API: api, Commit: func(ctx context.Context, topicID, playerID int64, matches []domain.Match, cursor int64) (int, error) {
 		return postgres.CommitHistory(ctx, pool, topicID, playerID, matches, cursor)
 	}}
 	jobs := service.NewJobs(history, tg, log)

@@ -13,15 +13,10 @@ type HistoryAPI interface {
 	History(context.Context, int64, int, int, int) ([]opendota.MatchData, error)
 	MatchPlayers(context.Context, int64) ([]opendota.MatchData, error)
 }
-type HistoryRepository interface {
-	SaveMatches(context.Context, []domain.Match) (int, error)
-	AdvanceCursor(context.Context, int64, int64, int64) error
-}
 type HistoryResult struct{ Fetched, Inserted, Failed int }
 type History struct {
-	API  HistoryAPI
-	Repo HistoryRepository
-	// Commit saves a batch and advances its cursor atomically in PostgreSQL.
+	API HistoryAPI
+	// Commit must save the matches and advance the topic cursor atomically.
 	Commit func(context.Context, int64, int64, []domain.Match, int64) (int, error)
 }
 
@@ -32,6 +27,9 @@ func (h History) Sync(ctx context.Context, topicID int64, player domain.Player, 
 	var result HistoryResult
 	if days < 1 || days > 365 {
 		return result, errors.New("invalid history days")
+	}
+	if h.Commit == nil {
+		return result, errors.New("missing history commit function")
 	}
 	seen := map[int64]bool{}
 	var cursor int64
@@ -63,11 +61,12 @@ func (h History) Sync(ctx context.Context, topicID int64, player domain.Player, 
 			// Always attempt full details so an existing sparse row can be enriched.
 			players, detailErr := h.API.MatchPlayers(ctx, id)
 			data, found := opendota.MatchData{}, false
-			if detailErr == nil && brief.PlayerSlot != nil {
-				data, found = opendota.SelectMatchPlayer(players, player.AccountID, *brief.PlayerSlot)
-			}
-			if detailErr == nil && brief.PlayerSlot == nil {
-				data, found = opendota.SelectMatchPlayer(players, player.AccountID, -1)
+			if detailErr == nil {
+				slot := -1
+				if brief.PlayerSlot != nil {
+					slot = *brief.PlayerSlot
+				}
+				data, found = opendota.SelectMatchPlayer(players, player.AccountID, slot)
 			}
 			if !found {
 				data = brief
@@ -81,15 +80,7 @@ func (h History) Sync(ctx context.Context, topicID int64, player domain.Player, 
 				result.Failed++
 			} // usable brief saved, enrichment still failed
 			cursor = max(cursor, id)
-			var inserted int
-			if h.Commit != nil {
-				inserted, err = h.Commit(ctx, topicID, player.ID, []domain.Match{match}, cursor)
-			} else {
-				inserted, err = h.Repo.SaveMatches(ctx, []domain.Match{match})
-				if err == nil {
-					err = h.Repo.AdvanceCursor(ctx, topicID, player.ID, cursor)
-				}
-			}
+			inserted, err := h.Commit(ctx, topicID, player.ID, []domain.Match{match}, cursor)
 			if err != nil {
 				return result, err
 			}

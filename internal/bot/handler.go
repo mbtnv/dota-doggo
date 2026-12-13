@@ -3,7 +3,6 @@ package bot
 import (
 	"context"
 	"fmt"
-	"html"
 	"strconv"
 	"time"
 
@@ -74,43 +73,85 @@ const help = `<b>dota-doggo</b>
 
 История и ручные отчёты доступны во время паузы.`
 
+type access int
+
+const (
+	global access = iota
+	group
+	management
+)
+
+// command holds the state of a single update. The handler is shared.
+type command struct {
+	*Handler
+	topic             domain.Topic
+	name, args, title string
+	userID            int64
+}
+
+type commandFunc func(command, context.Context) error
+
+var commands = map[string]struct {
+	title  string
+	access access
+	run    commandFunc
+}{
+	"help":         {"🐾 Справка", global, command.help},
+	"limits":       {"📡 Лимиты OpenDota", global, command.limits},
+	"players":      {"👥 Игроки", group, withPlayers(command.players)},
+	"status":       {"⚙️ Состояние бота", group, withPlayers(command.status)},
+	"report":       {"📊 Отчёт", group, withPlayers(command.report)},
+	"leaders":      {"🏆 Лидеры", group, withPlayers(command.report)},
+	"last":         {"🎮 Последние матчи", group, withPlayers(command.last)},
+	"track":        {"👤 Отслеживание игрока", management, command.track},
+	"untrack":      {"👤 Отслеживание игрока", management, withPlayers(command.untrack)},
+	"resync":       {"🔄 Обновление истории", management, withPlayers(command.resync)},
+	"pause":        {"⏸ Управление опросом", management, command.togglePause},
+	"resume":       {"▶️ Управление опросом", management, command.togglePause},
+	"set_timezone": {"🕒 Часовой пояс", management, command.setTimezone},
+}
+
+func withPlayers(run func(command, context.Context, []domain.Player) error) commandFunc {
+	return func(c command, ctx context.Context) error {
+		players, err := c.Repo.Players(ctx, c.topic.ID)
+		if err != nil {
+			return err
+		}
+		return run(c, ctx, players)
+	}
+}
+
 func (h *Handler) Handle(ctx context.Context, m telegram.Message) error {
-	// A quota wait or broken dependency must not occupy polling indefinitely.
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	command, args, ok := Command(m.Text, h.Username)
+	name, args, ok := Command(m.Text, h.Username)
 	if !ok {
 		return nil
 	}
-	known := map[string]bool{"help": true, "limits": true, "players": true, "status": true, "track": true, "untrack": true, "report": true, "last": true, "leaders": true, "set_timezone": true, "pause": true, "resume": true, "resync": true}
-	if !known[command] {
+	spec, ok := commands[name]
+	if !ok {
 		return nil
 	}
-	destination := domain.Topic{ChatID: m.Chat.ID, ThreadID: m.ThreadID}
-	reply := func(text string) error { return h.reply(ctx, destination, command, text) }
-	if command == "help" {
-		return reply(help)
-	}
-	if command == "limits" {
-		return h.limits(ctx, destination)
+
+	// A quota wait or broken dependency must not occupy polling indefinitely.
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	c := command{Handler: h, name: name, args: args, title: spec.title,
+		topic: domain.Topic{ChatID: m.Chat.ID, ThreadID: m.ThreadID}}
+	if spec.access == global {
+		return spec.run(c, ctx)
 	}
 	if m.Chat.Type != "group" && m.Chat.Type != "supergroup" {
-		return reply("Команда доступна только в группе или topic.")
+		return c.reply(ctx, "Команда доступна только в группе или topic.")
 	}
-	manage := command == "track" || command == "untrack" || command == "set_timezone" || command == "pause" || command == "resume" || command == "resync"
-	if manage {
-		allowed := m.From != nil && m.From.ID > 0
-		if allowed && h.AdminCheck && !h.AllowedUserIDs[m.From.ID] {
-			var err error
-			allowed, err = h.Telegram.IsAdmin(ctx, m.Chat.ID, m.From.ID)
-			if err != nil {
-				_ = reply("Не удалось проверить права. Попробуйте позже.")
-				return err
-			}
+	if spec.access == management {
+		allowed, err := h.canManage(ctx, m)
+		if err != nil {
+			_ = c.reply(ctx, "Не удалось проверить права. Попробуйте позже.")
+			return err
 		}
 		if !allowed {
-			return reply("Команда доступна только админам чата или разрешенным пользователям.")
+			return c.reply(ctx, "Команда доступна только админам чата или разрешенным пользователям.")
 		}
+		c.userID = m.From.ID
 	}
 	zone := h.DefaultTimezone
 	if zone == "" {
@@ -118,248 +159,68 @@ func (h *Handler) Handle(ctx context.Context, m telegram.Message) error {
 	}
 	topic, err := h.Repo.EnsureTopic(ctx, m.Chat.ID, m.ThreadID, m.Chat.Title, zone)
 	if err != nil {
-		_ = reply("Не удалось прочитать настройки topic. Попробуйте позже.")
+		_ = c.reply(ctx, "Не удалось прочитать настройки topic. Попробуйте позже.")
 		return err
 	}
-	err = h.execute(ctx, topic, m, command, args)
+	c.topic = topic
+	err = spec.run(c, ctx)
 	if err != nil && ctx.Err() == nil {
-		_ = reply("Не удалось выполнить команду. Попробуйте позже.")
+		_ = c.reply(ctx, "Не удалось выполнить команду. Попробуйте позже.")
 	}
 	return err
 }
-func (h *Handler) execute(ctx context.Context, t domain.Topic, m telegram.Message, command, args string) error {
-	reply := func(text string) error { return h.reply(ctx, t, command, text) }
-	switch command {
-	case "track":
-		input, alias := first(args)
-		id, err := AccountID(input)
-		if err != nil {
-			return reply("Использование: /track &lt;account ID или URL /players/id&gt; [alias]")
-		}
-		apiCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		p, err := h.API.Profile(apiCtx, id)
-		cancel()
-		if err != nil {
-			return err
-		}
-		pid, err := h.Repo.UpsertPlayer(ctx, p.AccountID, p.Name, p.URL)
-		if err != nil {
-			return err
-		}
-		var name *string
-		if alias != "" {
-			name = &alias
-		}
-		added, err := h.Repo.AddPlayer(ctx, t.ID, pid, name, &m.From.ID)
-		if err != nil {
-			return err
-		}
-		if !added {
-			return reply("Игрок уже отслеживается в этом topic.")
-		}
-		label := p.Name
-		if name != nil {
-			label = *name
-		}
-		text := fmt.Sprintf("Добавлен: <b>%s</b> (%d). Первый опрос сохранит историю без уведомлений.", html.EscapeString(label), id)
-		if p.RankTier > 0 {
-			rank := format.RankName(p.RankTier)
-			if p.RankTier == 80 && p.LeaderboardRank > 0 {
-				rank += fmt.Sprintf(" #%d", p.LeaderboardRank)
-			}
-			text += "\nРанг по данным OpenDota: " + rank
-		}
-		return reply(text)
-	case "set_timezone":
-		if _, err := time.LoadLocation(args); args == "" || err != nil {
-			return reply("Неизвестная таймзона. Пример: Europe/Moscow")
-		}
-		if err := h.Repo.SetTimezone(ctx, t.ID, args); err != nil {
-			return err
-		}
-		return reply("Таймзона: <b>" + html.EscapeString(args) + "</b>")
-	case "pause", "resume":
-		if err := h.Repo.SetPaused(ctx, t.ID, command == "pause"); err != nil {
-			return err
-		}
-		if command == "pause" {
-			return reply("Опрос topic приостановлен. Автоотчёты продолжаются.")
-		}
-		return reply("Опрос topic возобновлён.")
+
+func (h *Handler) canManage(ctx context.Context, m telegram.Message) (bool, error) {
+	if m.From == nil || m.From.ID <= 0 {
+		return false, nil
 	}
-	players, err := h.Repo.Players(ctx, t.ID)
+	if !h.AdminCheck || h.AllowedUserIDs[m.From.ID] {
+		return true, nil
+	}
+	return h.Telegram.IsAdmin(ctx, m.Chat.ID, m.From.ID)
+}
+
+func (h *Handler) now() time.Time {
+	if h.Now != nil {
+		return h.Now()
+	}
+	return time.Now()
+}
+
+func (c command) send(ctx context.Context, parts []string) error {
+	_, err := c.Telegram.SendMessageParts(ctx, c.topic, parts)
+	return err
+}
+
+func (c command) reply(ctx context.Context, text string) error {
+	parts, err := format.TextParts(c.title, text)
 	if err != nil {
 		return err
 	}
-	switch command {
-	case "players":
-		if len(players) == 0 {
-			return reply("В этом topic пока нет игроков. Добавление: /track &lt;account ID&gt; [alias]")
-		}
-		parts, err := format.PlayerParts(players)
-		if err != nil {
-			return err
-		}
-		_, err = h.Telegram.SendMessageParts(ctx, t, parts)
-		return err
-	case "untrack":
-		if args == "" {
-			return reply("Использование: /untrack &lt;account ID или alias&gt;")
-		}
-		selected, message := choose(players, args)
-		if message != "" {
-			return reply(message)
-		}
-		_, err := h.Repo.RemovePlayer(ctx, t.ID, strconv.FormatInt(selected[0].AccountID, 10))
-		if err != nil {
-			return err
-		}
-		return reply("Игрок удалён из этого topic. История сохранена.")
-	case "status":
-		return h.status(ctx, t, players)
-	case "resync":
-		days, filter, message := countFilter(args, 7, 365)
-		if message != "" {
-			return reply("Использование: /resync [1–365 дней] [account ID или alias]")
-		}
-		selected, message := choose(players, filter)
-		if message != "" {
-			return reply(message)
-		}
-		if len(selected) == 0 {
-			return reply("В этом topic пока нет игроков.")
-		}
-		if h.Jobs == nil || !h.Jobs.Enqueue(t, selected, days) {
-			return reply("Задача уже выполняется для этого topic или очередь заполнена. Попробуйте позже.")
-		}
-		return reply(fmt.Sprintf("Обновление истории за %d дней поставлено в очередь. Результат появится в этом topic.", days))
-	case "last":
-		count, filter, message := countFilter(args, 5, 10)
-		if message != "" {
-			return reply("Использование: /last [1–10] [account ID или alias]")
-		}
-		selected, message := choose(players, filter)
-		if message != "" {
-			return reply(message)
-		}
-		matches, err := h.Repo.RecentMatches(ctx, ids(selected), ids(players), count)
-		if err != nil {
-			return err
-		}
-		if len(matches) == 0 {
-			return reply("Матчей пока нет. Историю можно загрузить через /resync.")
-		}
-		constants, err := h.Repo.Constants(ctx)
-		if err != nil {
-			return err
-		}
-		// Put the selected player first without dropping the other participants.
-		ordered := append([]domain.Player{}, selected...)
-		for _, p := range players {
-			found := false
-			for _, q := range selected {
-				if p.ID == q.ID {
-					found = true
-					break
-				}
-			}
-			if !found {
-				ordered = append(ordered, p)
-			}
-		}
-		var parts []string
-		for _, group := range format.GroupMatches(ordered, matches) {
-			messages, err := h.Formatter.MatchParts(group, constants, t.Timezone)
-			if err != nil {
-				return err
-			}
-			parts = append(parts, messages...)
-		}
-		_, err = h.Telegram.SendMessageParts(ctx, t, parts)
-		return err
-	case "report", "leaders":
-		periodText, filter := first(args)
-		period := domain.Period(periodText)
-		if !period.Valid() || (command == "leaders" && filter != "") {
-			return reply("Укажите период: day, week или month.")
-		}
-		selected, message := choose(players, filter)
-		if message != "" {
-			return reply(message)
-		}
-		now := time.Now()
-		if h.Now != nil {
-			now = h.Now()
-		}
-		start, end, err := period.Bounds(now, t.Timezone, false)
-		if err != nil {
-			return err
-		}
-		playerIDs := ids(selected)
-		matches, err := h.Repo.Matches(ctx, playerIDs, start, end)
-		if err != nil {
-			return err
-		}
-		if command == "leaders" {
-			summaries := domain.TopicSummaries(selected, period, start, end, matches, true)
-			if len(summaries) == 0 {
-				return reply("Для выбранного периода данных нет.")
-			}
-			parts, err := format.LeaderParts(domain.Leaders(summaries, 10), period, t.Timezone)
-			if err != nil {
-				return err
-			}
-			_, err = h.Telegram.SendMessageParts(ctx, t, parts)
-			return err
-		}
-		ranks, err := h.Repo.RankSummaries(ctx, playerIDs, start, now)
-		if err != nil {
-			return err
-		}
-		summaries := domain.ReportSummaries(selected, period, start, end, matches, ranks)
-		if len(summaries) == 0 {
-			return reply("Для выбранного периода данных нет.")
-		}
-		constants, err := h.Repo.Constants(ctx)
-		if err != nil {
-			return err
-		}
-		parts, err := h.Formatter.ReportParts(summaries, period, constants, t.Timezone)
-		if err != nil {
-			return err
-		}
-		messages, err := h.Telegram.SendMessageParts(ctx, t, parts)
-		if err != nil {
-			return err
-		}
-		var messageID *int64
-		if len(messages) > 0 {
-			messageID = &messages[len(messages)-1]
-		}
-		return h.Repo.RecordReport(ctx, t.ID, domain.ReportRun{Period: periodText, Trigger: "manual", Start: start, End: end, MessageID: messageID})
-	}
-	return nil
+	return c.send(ctx, parts)
 }
-func countFilter(args string, fallback, maximum int) (int, string, string) {
-	head, tail := first(args)
-	if head == "" {
-		return fallback, "", ""
+
+func (c command) help(ctx context.Context) error {
+	return c.reply(ctx, help)
+}
+
+func (c command) players(ctx context.Context, players []domain.Player) error {
+	if len(players) == 0 {
+		return c.reply(ctx, "В этом topic пока нет игроков. Добавление: /track &lt;account ID&gt; [alias]")
 	}
-	n, err := strconv.Atoi(head)
+	parts, err := format.PlayerParts(players)
 	if err != nil {
-		return fallback, args, ""
+		return err
 	}
-	if n < 1 || n > maximum {
-		return 0, "", "out of range"
-	}
-	return n, tail, ""
+	return c.send(ctx, parts)
 }
-func (h *Handler) limits(ctx context.Context, t domain.Topic) error {
+
+func (c command) limits(ctx context.Context) error {
 	apiCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	limits, err := h.API.RateLimits(apiCtx, true)
+	limits, err := c.API.RateLimits(apiCtx, true)
 	cancel()
 	if err != nil {
-		_ = h.reply(ctx, t, "limits", "Не удалось обновить лимиты OpenDota. Попробуйте позже.")
+		_ = c.reply(ctx, "Не удалось обновить лимиты OpenDota. Попробуйте позже.")
 		return err
 	}
 	text := "OpenDota не передал заголовки лимитов."
@@ -375,44 +236,30 @@ func (h *Handler) limits(ctx context.Context, t domain.Topic) error {
 			text += "\nВремя сервера: " + format.Datetime(*limits.ServerTime, "UTC")
 		}
 	}
-	return h.reply(ctx, t, "limits", text)
+	return c.reply(ctx, text)
 }
-func (h *Handler) status(ctx context.Context, t domain.Topic, players []domain.Player) error {
-	overview, err := h.Repo.Overview(ctx, ids(players))
+
+func (c command) status(ctx context.Context, players []domain.Player) error {
+	overview, err := c.Repo.Overview(ctx, ids(players))
 	if err != nil {
 		return err
 	}
 	// A topic that has never been polled has no runtime row yet.
-	runtime, err := h.Repo.Runtime(ctx, t.ID)
+	runtime, err := c.Repo.Runtime(ctx, c.topic.ID)
 	if err != nil {
 		return err
 	}
-	reports, err := h.Repo.LatestReports(ctx, t.ID)
+	reports, err := c.Repo.LatestReports(ctx, c.topic.ID)
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	if h.Now != nil {
-		now = h.Now()
-	}
-	interval := h.PollInterval
+	interval := c.PollInterval
 	if interval <= 0 {
 		interval = 15 * time.Minute
 	}
-	parts, err := format.StatusParts(t, players, overview, runtime, reports, now, interval)
+	parts, err := format.StatusParts(c.topic, players, overview, runtime, reports, c.now(), interval)
 	if err != nil {
 		return err
 	}
-	_, err = h.Telegram.SendMessageParts(ctx, t, parts)
-	return err
-}
-
-func (h *Handler) reply(ctx context.Context, topic domain.Topic, command, text string) error {
-	titles := map[string]string{"help": "🐾 Справка", "limits": "📡 Лимиты OpenDota", "players": "👥 Игроки", "status": "⚙️ Состояние бота", "track": "👤 Отслеживание игрока", "untrack": "👤 Отслеживание игрока", "report": "📊 Отчёт", "leaders": "🏆 Лидеры", "last": "🎮 Последние матчи", "resync": "🔄 Обновление истории", "pause": "⏸ Управление опросом", "resume": "▶️ Управление опросом", "set_timezone": "🕒 Часовой пояс"}
-	parts, err := format.TextParts(titles[command], text)
-	if err != nil {
-		return err
-	}
-	_, err = h.Telegram.SendMessageParts(ctx, topic, parts)
-	return err
+	return c.send(ctx, parts)
 }

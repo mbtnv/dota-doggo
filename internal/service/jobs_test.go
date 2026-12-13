@@ -36,7 +36,7 @@ func (s *jobSender) SendMessageParts(_ context.Context, t domain.Topic, parts []
 func TestResyncProgressAndPartialFailureSummary(t *testing.T) {
 	api := &historyAPI{pageErr: map[int]error{0: errors.New("private error details")}}
 	sender := &jobSender{}
-	j := NewJobs(History{API: api}, sender, nil)
+	j := NewJobs(History{API: api, Commit: new(historyRepo).commit}, sender, nil)
 	j.run(context.Background(), historyJob{topic: domain.Topic{ID: 1, ChatID: -1, ThreadID: ref(int64(42))}, players: []domain.Player{{ID: 1, AccountID: 123, DisplayName: "<Player>"}}, days: 7})
 	if len(sender.texts) != 2 || !strings.Contains(sender.texts[0], "&lt;Player&gt;") || !strings.Contains(sender.texts[1], "Незавершённых игроков: 1") || strings.Contains(sender.texts[1], "private") {
 		t.Fatal(sender.texts)
@@ -52,7 +52,7 @@ func TestResyncReportsSuccessfulCounts(t *testing.T) {
 	m := historyMatch(t, 100)
 	api := &historyAPI{pages: map[int][]opendota.MatchData{0: {m}}, details: map[int64][]opendota.MatchData{100: {m}}}
 	sender := &jobSender{}
-	j := NewJobs(History{API: api, Repo: &historyRepo{matches: map[int64]domain.Match{}}}, sender, nil)
+	j := NewJobs(History{API: api, Commit: new(historyRepo).commit}, sender, nil)
 	j.run(context.Background(), historyJob{topic: domain.Topic{ID: 1}, players: []domain.Player{{ID: 1, AccountID: 123}}, days: 7})
 	if len(sender.texts) != 2 || !strings.Contains(sender.texts[1], "Получено: 1 · Добавлено: 1") || !strings.Contains(sender.texts[1], "Незавершённых игроков: 0") {
 		t.Fatal(sender.texts)
@@ -72,7 +72,7 @@ func (a *blockingHistory) MatchPlayers(context.Context, int64) ([]opendota.Match
 func TestJobsRejectDuplicateAndStopWithoutStartingQueuedWork(t *testing.T) {
 	api := &blockingHistory{started: make(chan struct{}, 2)}
 	sender := &jobSender{}
-	j := NewJobs(History{API: api}, sender, nil)
+	j := NewJobs(History{API: api, Commit: new(historyRepo).commit}, sender, nil)
 	players := []domain.Player{{ID: 1, AccountID: 123}}
 	if !j.Enqueue(domain.Topic{ID: 1}, players, 7) || j.Enqueue(domain.Topic{ID: 1}, players, 7) {
 		t.Fatal("duplicate admission")

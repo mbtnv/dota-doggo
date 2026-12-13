@@ -134,3 +134,30 @@ func TestPermissionsAndPrivateRouting(t *testing.T) {
 		})
 	}
 }
+
+func TestCommandAccessBeforeTopicLookup(t *testing.T) {
+	for _, name := range []string{"track", "untrack", "resync", "set_timezone", "pause", "resume"} {
+		t.Run(name, func(t *testing.T) {
+			repo, tg := &fakeRepository{}, &fakeTelegram{}
+			h := Handler{Repo: repo, Telegram: tg, AdminCheck: true}
+			m := telegram.Message{Chat: telegram.Chat{ID: -1, Type: "group"}, From: &telegram.User{ID: 7}, Text: "/" + name}
+			if err := h.Handle(t.Context(), m); err != nil {
+				t.Fatal(err)
+			}
+			if repo.calls != 0 || tg.checks != 1 || len(tg.messages) != 1 || !strings.Contains(tg.messages[0], "админам") {
+				t.Fatalf("unexpected access for /%s: %d lookups, %d checks, %v", name, repo.calls, tg.checks, tg.messages)
+			}
+		})
+	}
+	for _, name := range []string{"players", "status", "last", "report", "leaders"} {
+		t.Run(name, func(t *testing.T) {
+			repo, tg := &fakeRepository{}, &fakeTelegram{}
+			h := Handler{Repo: repo, Telegram: tg, AdminCheck: true}
+			m := telegram.Message{Chat: telegram.Chat{ID: -1, Type: "group"}, Text: "/" + name}
+			_ = h.Handle(t.Context(), m) // fakeRepository stops at EnsureTopic.
+			if repo.calls != 1 || tg.checks != 0 {
+				t.Fatalf("unexpected access for /%s: %d lookups, %d checks", name, repo.calls, tg.checks)
+			}
+		})
+	}
+}
