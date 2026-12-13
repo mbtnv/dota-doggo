@@ -13,9 +13,10 @@ const (
 	Day   Period = "day"
 	Week  Period = "week"
 	Month Period = "month"
+	Year  Period = "year"
 )
 
-func (p Period) Valid() bool { return p == Day || p == Week || p == Month }
+func (p Period) Valid() bool { return p == Day || p == Week || p == Month || p == Year }
 
 // Bounds uses calendar arithmetic, never fixed 24-hour durations across DST.
 func (p Period) Bounds(now time.Time, timezone string, previous bool) (time.Time, time.Time, error) {
@@ -35,12 +36,17 @@ func (p Period) Bounds(now time.Time, timezone string, previous bool) (time.Time
 	if p == Month {
 		start = time.Date(local.Year(), local.Month(), 1, 0, 0, 0, 0, loc)
 	}
+	if p == Year {
+		start = time.Date(local.Year(), time.January, 1, 0, 0, 0, 0, loc)
+	}
 	shift := func(t time.Time, by int) time.Time {
 		switch p {
 		case Day:
 			return t.AddDate(0, 0, by)
 		case Week:
 			return t.AddDate(0, 0, 7*by)
+		case Year:
+			return t.AddDate(by, 0, 0)
 		default:
 			return t.AddDate(0, by, 0)
 		}

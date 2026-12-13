@@ -11,7 +11,7 @@ import (
 	"dota-doggo/internal/format"
 )
 
-func (c command) track(ctx context.Context) error {
+func (c *command) track(ctx context.Context) error {
 	input, alias := first(c.args)
 	id, err := AccountID(input)
 	if err != nil {
@@ -53,7 +53,7 @@ func (c command) track(ctx context.Context) error {
 	return c.reply(ctx, text)
 }
 
-func (c command) untrack(ctx context.Context, players []domain.Player) error {
+func (c *command) untrack(ctx context.Context, players []domain.Player) error {
 	if c.args == "" {
 		return c.reply(ctx, "Использование: /untrack &lt;account ID или alias&gt;")
 	}
@@ -68,7 +68,7 @@ func (c command) untrack(ctx context.Context, players []domain.Player) error {
 	return c.reply(ctx, "Игрок удалён из этого topic. История сохранена.")
 }
 
-func (c command) setTimezone(ctx context.Context) error {
+func (c *command) setTimezone(ctx context.Context) error {
 	if _, err := time.LoadLocation(c.args); c.args == "" || err != nil {
 		return c.reply(ctx, "Неизвестная таймзона. Пример: Europe/Moscow")
 	}
@@ -78,7 +78,7 @@ func (c command) setTimezone(ctx context.Context) error {
 	return c.reply(ctx, "Таймзона: <b>"+html.EscapeString(c.args)+"</b>")
 }
 
-func (c command) togglePause(ctx context.Context) error {
+func (c *command) togglePause(ctx context.Context) error {
 	if err := c.Repo.SetPaused(ctx, c.topic.ID, c.name == "pause"); err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func (c command) togglePause(ctx context.Context) error {
 	return c.reply(ctx, "Опрос topic возобновлён.")
 }
 
-func (c command) resync(ctx context.Context, players []domain.Player) error {
+func (c *command) resync(ctx context.Context, players []domain.Player) error {
 	days, filter, message := countFilter(c.args, 7, 365)
 	if message != "" {
 		return c.reply(ctx, "Использование: /resync [1–365 дней] [account ID или alias]")

@@ -17,6 +17,20 @@ const watchSince = "GREATEST(t.created_at,r.last_poll_succeeded_at,w.resumed_at)
 const pollAlertDue = `NOT t.is_paused AND EXISTS(SELECT 1 FROM topic_players p WHERE p.topic_id=t.id)
 	AND ` + watchSince + ` <= $1 AND w.alerted_for IS DISTINCT FROM ` + watchSince
 
+// ClaimCommand reserves an incoming Telegram message before any side effects.
+// Prune old keys opportunistically, without storing text or user profiles.
+func (s *Store) ClaimCommand(ctx context.Context, botID, chatID, messageID int64) (bool, error) {
+	tag, err := s.db.Exec(ctx, `
+		WITH expired AS (
+			DELETE FROM command_receipts WHERE claimed_at < now() - interval '48 hours'
+			    AND (bot_id, chat_id, message_id) <> ($1, $2, $3)
+		)
+		INSERT INTO command_receipts (bot_id, chat_id, message_id) VALUES ($1, $2, $3)
+		ON CONFLICT (bot_id, chat_id, message_id) DO UPDATE SET claimed_at = now()
+		    WHERE command_receipts.claimed_at < now() - interval '48 hours'`, botID, chatID, messageID)
+	return tag.RowsAffected() == 1, err
+}
+
 func (s *Store) Runtime(ctx context.Context, topicID int64) (domain.RuntimeStatus, error) {
 	var state domain.RuntimeStatus
 	row := s.db.QueryRow(ctx, `SELECT r.last_poll_started_at,r.last_poll_finished_at,r.last_poll_succeeded_at,
@@ -76,7 +90,7 @@ func (s *Store) RecordReport(ctx context.Context, topicID int64, run domain.Repo
 }
 func (s *Store) LatestReports(ctx context.Context, topicID int64) ([]domain.ReportRun, error) {
 	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON(period_type) period_type,trigger_source,period_start,period_end,created_at,telegram_message_id
-	 FROM report_runs WHERE topic_id=$1 AND period_type IN ('day','week','month') ORDER BY period_type,created_at DESC,id DESC`, topicID)
+	 FROM report_runs WHERE topic_id=$1 AND period_type IN ('day','week','month','year') ORDER BY period_type,created_at DESC,id DESC`, topicID)
 	if err != nil {
 		return nil, err
 	}

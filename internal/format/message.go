@@ -3,6 +3,7 @@ package format
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -151,7 +152,10 @@ func richTableParts(header, tableHead string, entries []richEntry, footer string
 // paginateRich keeps each entry whole. A single large entry may exceed the
 // readability target, but EncodeRichPart still enforces the rich message limit.
 func paginateRich[T any](entries []T, pageSize int, render func([]T) string) ([]string, error) {
-	parts := []string{}
+	// Reserve room for a visible page counter. Repeated context alone makes
+	// consecutive cards easy to mistake for duplicate deliveries.
+	limit := TelegramTextLimit - len(fmt.Sprintf("Часть %d из %d", len(entries), len(entries)))
+	var pages []string
 	for len(entries) > 0 {
 		end := 1
 		for end < min(pageSize, len(entries)) {
@@ -159,17 +163,24 @@ func paginateRich[T any](entries []T, pageSize int, render func([]T) string) ([]
 			if err != nil {
 				return nil, err
 			}
-			if length > TelegramTextLimit {
+			if length > limit {
 				break
 			}
 			end++
 		}
-		part, err := EncodeRichPart(render(entries[:end]))
+		pages = append(pages, render(entries[:end]))
+		entries = entries[end:]
+	}
+	parts := make([]string, 0, len(pages))
+	for i, body := range pages {
+		if len(pages) > 1 {
+			body = fmt.Sprintf("<p><b>Часть %d из %d</b></p>", i+1, len(pages)) + body
+		}
+		part, err := EncodeRichPart(body)
 		if err != nil {
 			return nil, err
 		}
 		parts = append(parts, part)
-		entries = entries[end:]
 	}
 	return parts, nil
 }

@@ -61,17 +61,25 @@ def main():
             compose("config", "--quiet")
             compose("up", "-d", "--wait", "--wait-timeout", "90")
             assert sql("SELECT count(*) FROM tracked_topics") == "0"
-            assert sql("SELECT max(version_id) FROM goose_db_version WHERE is_applied") == "4"
+            assert sql("SELECT max(version_id) FROM goose_db_version WHERE is_applied") == "5"
             print("PASS VPS Compose initializes a fresh database and becomes ready", flush=True)
 
             http("/updates", {"text": "/track 123 Fixture"})
             wait_for(lambda: sql("SELECT last_seen_match_id FROM topic_players") == "999", "initial cursor")
+            wait_for(lambda: any("Добавлен" in m["text"] for m in http("/observations")["messages"]), "track reply")
             compose("restart", "bot", "worker")
             compose("up", "-d", "--wait", "--wait-timeout", "90")
             assert sql("SELECT count(*) FROM topic_players") == "1"
             assert sql("SELECT last_seen_match_id FROM topic_players") == "999"
             assert not any("dotabuff.com/matches/999" in m["text"] for m in http("/observations")["messages"])
-            print("PASS restart preserves player and cursor without an initial notification", flush=True)
+            # The fixture serves the original /track again when offset resets.
+            http("/updates", {"text": "/report year"})
+            wait_for(lambda: any("Годовой отчёт" in m["text"] for m in http("/observations")["messages"]), "annual report")
+            messages = http("/observations")["messages"]
+            assert not any("уже отслеживается" in m["text"] for m in messages)
+            assert sum("Добавлен" in m["text"] for m in messages) == 1
+            assert sum("Годовой отчёт" in m["text"] for m in messages) == 1
+            print("PASS restart preserves player and cursor without replaying commands", flush=True)
 
             compose("stop", "bot", "worker")
             sql("""INSERT INTO report_deliveries(topic_id,period_type,period_start,period_end,parts,message_ids)
@@ -93,6 +101,7 @@ def main():
                     "DATABASE_URL=postgres://postgres:fixture-only@db:5432/rehearsal?sslmode=disable", "bot", "migrate")
             assert sql("SELECT last_seen_match_id FROM topic_players", "rehearsal") == "999"
             assert sql("SELECT count(*) FROM player_matches", "rehearsal") == "1"
+            assert sql("SELECT count(*) FROM command_receipts", "rehearsal") == "2"
             assert sql("SELECT message_ids[1] FROM report_deliveries", "rehearsal") == "42"
             assert sql("SELECT message_ids[1] FROM match_deliveries", "rehearsal") == "43"
             print("PASS backup restores history, cursors and partial deliveries; Go migrations pass", flush=True)

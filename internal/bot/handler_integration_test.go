@@ -121,7 +121,8 @@ func TestCommandsPersistSettingsReportsAndRouteTopics(t *testing.T) {
 	if tg.parts[beforeReports+2].Format != format.RichHTMLFormat || tg.parts[beforeReports+3].Format != format.RichHTMLFormat || !strings.Contains(tg.parts[beforeReports+2].HTML, "Недельный отчёт") || !strings.Contains(tg.parts[beforeReports+3].HTML, "Месячный отчёт") {
 		t.Fatal("week/month rich report missing")
 	}
-	command("/report year", "day, week или month")
+	command("/report year", "Годовой отчёт")
+	command("/report quarter", "day, week, month, year")
 	command("/report day missing", "не найден")
 	command("/leaders day", "<td>100.00%</td>")
 	command("/last 1 456", "🟢 support и mid &lt;carry&gt; выиграли") // the filtered player leads the shared card
@@ -133,7 +134,7 @@ func TestCommandsPersistSettingsReportsAndRouteTopics(t *testing.T) {
 	command("/resync 366", "Использование")
 	command("/status", "Уникальных матчей: 1")
 	reports, err := repo.LatestReports(ctx, topic.ID)
-	if err != nil || len(reports) != 3 {
+	if err != nil || len(reports) != 4 {
 		t.Fatal(reports, err)
 	}
 	for _, part := range tg.parts {

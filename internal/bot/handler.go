@@ -14,6 +14,7 @@ import (
 )
 
 type Repository interface {
+	ClaimCommand(context.Context, int64, int64, int64) (bool, error)
 	EnsureTopic(context.Context, int64, *int64, *string, string) (domain.Topic, error)
 	SetTimezone(context.Context, int64, string) error
 	SetPaused(context.Context, int64, bool) error
@@ -42,6 +43,7 @@ type ResyncQueue interface {
 	Enqueue(domain.Topic, []domain.Player, int) bool
 }
 type Handler struct {
+	BotID                     int64
 	Repo                      Repository
 	Telegram                  Telegram
 	API                       OpenDota
@@ -68,40 +70,41 @@ type command struct {
 	topic             domain.Topic
 	name, args, title string
 	userID            int64
+	replyStarted      bool
 }
 
-type commandFunc func(command, context.Context) error
+type commandFunc func(*command, context.Context) error
 
 var commands = map[string]struct {
 	title  string
 	access access
 	run    commandFunc
 }{
-	"help":         {"🐾 Справка", global, command.help},
-	"limits":       {"📡 Лимиты OpenDota", global, command.limits},
-	"players":      {"👥 Игроки", group, withPlayers(command.players)},
-	"status":       {"⚙️ Состояние бота", group, withPlayers(command.status)},
-	"report":       {"📊 Отчёт", group, withPlayers(command.report)},
-	"leaders":      {"🏆 Лидеры", group, withPlayers(command.report)},
-	"profile":      {"👤 Профиль", group, withPlayers(command.analytics)},
-	"heroes":       {"🦸 Герои", group, withPlayers(command.analytics)},
-	"compare":      {"⚔️ Сравнение", group, withPlayers(command.analytics)},
-	"duos":         {"🤝 Сыгранность", group, withPlayers(command.analytics)},
-	"session":      {"🌙 Последние сессии", group, withPlayers(command.analytics)},
-	"records":      {"🏆 Рекорды", group, withPlayers(command.analytics)},
-	"awards":       {"🐕 Награды", group, withPlayers(command.analytics)},
-	"wrapped":      {"🐾 Итоги года", group, withPlayers(command.analytics)},
-	"last":         {"🎮 Последние матчи", group, withPlayers(command.last)},
-	"track":        {"👤 Отслеживание игрока", management, command.track},
-	"untrack":      {"👤 Отслеживание игрока", management, withPlayers(command.untrack)},
-	"resync":       {"🔄 Обновление истории", management, withPlayers(command.resync)},
-	"pause":        {"⏸ Управление опросом", management, command.togglePause},
-	"resume":       {"▶️ Управление опросом", management, command.togglePause},
-	"set_timezone": {"🕒 Часовой пояс", management, command.setTimezone},
+	"help":         {"🐾 Справка", global, (*command).help},
+	"limits":       {"📡 Лимиты OpenDota", global, (*command).limits},
+	"players":      {"👥 Игроки", group, withPlayers((*command).players)},
+	"status":       {"⚙️ Состояние бота", group, withPlayers((*command).status)},
+	"report":       {"📊 Отчёт", group, withPlayers((*command).report)},
+	"leaders":      {"🏆 Лидеры", group, withPlayers((*command).report)},
+	"profile":      {"👤 Профиль", group, withPlayers((*command).analytics)},
+	"heroes":       {"🦸 Герои", group, withPlayers((*command).analytics)},
+	"compare":      {"⚔️ Сравнение", group, withPlayers((*command).analytics)},
+	"duos":         {"🤝 Сыгранность", group, withPlayers((*command).analytics)},
+	"session":      {"🌙 Последние сессии", group, withPlayers((*command).analytics)},
+	"records":      {"🏆 Рекорды", group, withPlayers((*command).analytics)},
+	"awards":       {"🐕 Награды", group, withPlayers((*command).analytics)},
+	"wrapped":      {"🐾 Итоги года", group, withPlayers((*command).analytics)},
+	"last":         {"🎮 Последние матчи", group, withPlayers((*command).last)},
+	"track":        {"👤 Отслеживание игрока", management, (*command).track},
+	"untrack":      {"👤 Отслеживание игрока", management, withPlayers((*command).untrack)},
+	"resync":       {"🔄 Обновление истории", management, withPlayers((*command).resync)},
+	"pause":        {"⏸ Управление опросом", management, (*command).togglePause},
+	"resume":       {"▶️ Управление опросом", management, (*command).togglePause},
+	"set_timezone": {"🕒 Часовой пояс", management, (*command).setTimezone},
 }
 
-func withPlayers(run func(command, context.Context, []domain.Player) error) commandFunc {
-	return func(c command, ctx context.Context) error {
+func withPlayers(run func(*command, context.Context, []domain.Player) error) commandFunc {
+	return func(c *command, ctx context.Context) error {
 		players, err := c.Repo.Players(ctx, c.topic.ID)
 		if err != nil {
 			return err
@@ -123,8 +126,27 @@ func (h *Handler) Handle(ctx context.Context, m telegram.Message) error {
 	// A quota wait or broken dependency must not occupy polling indefinitely.
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	c := command{Handler: h, name: name, args: args, title: spec.title,
+	c := &command{Handler: h, name: name, args: args, title: spec.title,
 		topic: domain.Topic{ChatID: m.Chat.ID, ThreadID: m.ThreadID}}
+	if h.BotID > 0 && m.ID > 0 {
+		claimCtx, stop := context.WithTimeout(ctx, 5*time.Second)
+		claimed, err := h.Repo.ClaimCommand(claimCtx, h.BotID, m.Chat.ID, m.ID)
+		stop()
+		if err != nil {
+			// Help and limits remain available during a database outage.
+			if spec.access == global {
+				if sendErr := spec.run(c, ctx); sendErr != nil {
+					return sendErr
+				}
+			} else if ctx.Err() == nil {
+				_ = c.reply(ctx, "База данных недоступна. Повторите команду позже.")
+			}
+			return fmt.Errorf("claim Telegram command: %w", err)
+		}
+		if !claimed {
+			return nil
+		}
+	}
 	if spec.access == global {
 		return spec.run(c, ctx)
 	}
@@ -153,7 +175,8 @@ func (h *Handler) Handle(ctx context.Context, m telegram.Message) error {
 	}
 	c.topic = topic
 	err = spec.run(c, ctx)
-	if err != nil && ctx.Err() == nil {
+	// Telegram may have accepted some or all of a reply even on error.
+	if err != nil && !c.replyStarted && ctx.Err() == nil {
 		_ = c.reply(ctx, "Не удалось выполнить команду. Попробуйте позже.")
 	}
 	return err
@@ -176,12 +199,17 @@ func (h *Handler) now() time.Time {
 	return time.Now()
 }
 
-func (c command) send(ctx context.Context, parts []string) error {
-	_, err := c.Telegram.SendMessageParts(ctx, c.topic, parts)
+func (c *command) deliver(ctx context.Context, parts []string) ([]int64, error) {
+	c.replyStarted = true
+	return c.Telegram.SendMessageParts(ctx, c.topic, parts)
+}
+
+func (c *command) send(ctx context.Context, parts []string) error {
+	_, err := c.deliver(ctx, parts)
 	return err
 }
 
-func (c command) reply(ctx context.Context, text string) error {
+func (c *command) reply(ctx context.Context, text string) error {
 	parts, err := format.TextParts(c.title, text)
 	if err != nil {
 		return err
@@ -189,7 +217,7 @@ func (c command) reply(ctx context.Context, text string) error {
 	return c.send(ctx, parts)
 }
 
-func (c command) help(ctx context.Context) error {
+func (c *command) help(ctx context.Context) error {
 	// A pasted command is documentation input only. Never dispatch it.
 	name, _ := first(c.args)
 	name = strings.TrimPrefix(strings.ToLower(name), "/")
@@ -203,7 +231,7 @@ func (c command) help(ctx context.Context) error {
 	return c.send(ctx, parts)
 }
 
-func (c command) players(ctx context.Context, players []domain.Player) error {
+func (c *command) players(ctx context.Context, players []domain.Player) error {
 	if len(players) == 0 {
 		return c.reply(ctx, "В этом topic пока нет игроков. Добавление: /track &lt;account ID&gt; [alias]")
 	}
@@ -214,7 +242,7 @@ func (c command) players(ctx context.Context, players []domain.Player) error {
 	return c.send(ctx, parts)
 }
 
-func (c command) limits(ctx context.Context) error {
+func (c *command) limits(ctx context.Context) error {
 	apiCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	limits, err := c.API.RateLimits(apiCtx, true)
 	cancel()
@@ -238,7 +266,7 @@ func (c command) limits(ctx context.Context) error {
 	return c.reply(ctx, text)
 }
 
-func (c command) status(ctx context.Context, players []domain.Player) error {
+func (c *command) status(ctx context.Context, players []domain.Player) error {
 	overview, err := c.Repo.Overview(ctx, ids(players))
 	if err != nil {
 		return err

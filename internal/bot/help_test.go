@@ -64,9 +64,9 @@ func TestHelpDetailExamplesAndFilters(t *testing.T) {
 		absent string
 	}{
 		{"/help@doggo_bot /COMPARE@Doggo_Bot Max Sega", []string{"/compare Max Sega", "/compare mid carry | hard support", "--days=90 --mode=ranked Max Sega"}, "lastweek"},
-		{"/help report", []string{"/report week", "/report yesterday Max", "lastmonth", "--mode=event"}, "--days"},
+		{"/help report", []string{"/report week", "/report yesterday Max", "lastmonth", "/report year", "lastyear", "--mode=event"}, "--days"},
 		{"/help profile", []string{"/profile Max", "--days=60 --mode=ranked", "/players"}, "lastweek"},
-		{"/help filters", []string{"--mode=ranked", "--mode=normal", "--mode=turbo", "--mode=event", "yesterday", "lastweek", "lastmonth", "--days=30"}, "/untrack"},
+		{"/help filters", []string{"--mode=ranked", "--mode=normal", "--mode=turbo", "--mode=event", "yesterday", "lastweek", "lastmonth", "year", "lastyear", "--days=30"}, "/untrack"},
 		{"/help awards", []string{"Турбовоин", "/awards month --mode=turbo", "--days=30"}, "/untrack"},
 		{"/help /untrack Max", []string{"Убрать игрока", "Для администраторов"}, "/pause"},
 		{"/help resync", []string{"/resync 7 123456789", "365"}, "--days"},

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"sort"
@@ -127,6 +128,9 @@ func (c *Client) retryDelay(retry int) time.Duration {
 }
 
 func (c *Client) call(ctx context.Context, method string, payload, out any) error {
+	// A send may already have reached the chat when the response is lost.
+	// Only retry failed dials and explicit rate limiting for these methods.
+	sending := method == "sendRichMessage" || method == "sendMessage"
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return errors.New("invalid Telegram payload")
@@ -155,6 +159,10 @@ func (c *Client) call(ctx context.Context, method string, payload, out any) erro
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			var op *net.OpError
+			if sending && (!errors.As(err, &op) || op.Op != "dial") {
+				return last
+			}
 			nextDelay = c.retryDelay(attempt + 1)
 			continue
 		}
@@ -165,6 +173,9 @@ func (c *Client) call(ctx context.Context, method string, payload, out any) erro
 		}
 		if readErr != nil {
 			last = fmt.Errorf("read Telegram response: %w", readErr)
+			if sending {
+				return last
+			}
 			nextDelay = c.retryDelay(attempt + 1)
 			continue
 		}
@@ -202,7 +213,7 @@ func (c *Client) call(ctx context.Context, method string, payload, out any) erro
 		pause := time.Duration(min(max(response.Parameters.RetryAfter, 0), 86400)) * time.Second
 		ae := &APIError{Code: response.Code, Description: logging.Redact(response.Description, c.token), RetryAfter: pause}
 		last = ae
-		if !ae.Temporary() {
+		if !ae.Temporary() || (sending && ae.Code != http.StatusTooManyRequests) {
 			return ae
 		}
 		nextDelay = max(c.retryDelay(attempt+1), ae.RetryAfter)

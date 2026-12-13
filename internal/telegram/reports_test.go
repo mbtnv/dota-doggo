@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"reflect"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -127,5 +130,51 @@ func TestReportSnapshotsKeepLegacyTransportAndReturnPartialProgress(t *testing.T
 	ids, err := c.SendMessageParts(context.Background(), domain.Topic{}, []string{"<b>Legacy daily report</b>", richSnapshot(t, "<h2>New report</h2>"), "never sent"})
 	if err == nil || !reflect.DeepEqual(ids, []int64{10}) || !reflect.DeepEqual(methods, []string{"/bot123:test-secret/sendMessage", "/bot123:test-secret/sendRichMessage"}) {
 		t.Fatal(ids, methods, err)
+	}
+}
+
+func TestSendDoesNotRepeatOnAmbiguousFailure(t *testing.T) {
+	for _, tc := range []string{"lost response", "truncated response", "gateway failure"} {
+		t.Run(tc, func(t *testing.T) {
+			var calls atomic.Int32
+			c := client(t, func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				switch tc {
+				case "lost response":
+					conn, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					conn.Close()
+				case "truncated response":
+					w.Header().Set("Content-Length", "100")
+					fmt.Fprint(w, `{"ok":true`)
+				case "gateway failure":
+					w.WriteHeader(http.StatusBadGateway)
+				}
+			}, Options{Wait: func(context.Context, time.Duration) error { return nil }})
+			_, err := c.SendMessageParts(t.Context(), domain.Topic{ChatID: -1}, []string{richSnapshot(t, "<p>answer</p>")})
+			if err == nil || calls.Load() != 1 {
+				t.Fatalf("server received %d copies, err=%v", calls.Load(), err)
+			}
+		})
+	}
+}
+
+func TestSendCanRetryBeforeConnecting(t *testing.T) {
+	attempts := 0
+	hc := &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		attempts++
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	})}
+	c, err := New(Options{Token: "123:test", HTTPClient: hc, MaxAttempts: 2, Wait: func(context.Context, time.Duration) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, err = c.SendMessageParts(t.Context(), domain.Topic{}, []string{richSnapshot(t, "<p>answer</p>")})
+	if err == nil || attempts != 2 {
+		t.Fatal(err, attempts)
 	}
 }

@@ -129,7 +129,7 @@ func TestPlayerCardsPaginateAndProtectNamesAndProfileLinks(t *testing.T) {
 func TestEveryReportPeriodAndLeaderboardUseRichTables(t *testing.T) {
 	f := Formatter{}
 	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
-	for _, period := range []domain.Period{domain.Day, domain.Week, domain.Month} {
+	for _, period := range []domain.Period{domain.Day, domain.Week, domain.Month, domain.Year} {
 		start, end, err := period.Bounds(now, "Europe/Moscow", true)
 		if err != nil {
 			t.Fatal(err)

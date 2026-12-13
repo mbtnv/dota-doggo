@@ -1,6 +1,22 @@
 [
   {
     "timezone": "Europe/Moscow",
+    "now": "2025-12-31T21:00:00+00:00",
+    "period": "year",
+    "previous": false,
+    "start": "2025-12-31T21:00:00+00:00",
+    "end": "2026-12-31T21:00:00+00:00"
+  },
+  {
+    "timezone": "America/New_York",
+    "now": "2025-06-30T12:00:00+00:00",
+    "period": "year",
+    "previous": true,
+    "start": "2024-01-01T05:00:00+00:00",
+    "end": "2025-01-01T05:00:00+00:00"
+  },
+  {
+    "timezone": "Europe/Moscow",
     "now": "2026-01-01T01:00:00+00:00",
     "period": "day",
     "previous": false,

@@ -19,6 +19,8 @@ func calendarPeriod(s string) (domain.Period, bool) {
 		return domain.Week, true
 	case "lastmonth":
 		return domain.Month, true
+	case "lastyear":
+		return domain.Year, true
 	}
 	return domain.Period(s), false
 }
@@ -93,26 +95,31 @@ func analyticsPlayers(name, args string, players []domain.Player) ([]domain.Play
 	return choose(players, args)
 }
 
-func (c command) analytics(ctx context.Context, players []domain.Player) error {
+func (c *command) analytics(ctx context.Context, players []domain.Player) error {
 	args := c.args
 	zone, err := time.LoadLocation(c.topic.Timezone)
 	if err != nil {
 		return err
 	}
 	now := c.now().In(zone)
-	year := now.Year()
-	if c.name == "wrapped" && args != "" && !strings.HasPrefix(args, "--") {
-		word, tail := first(args)
-		year, err = strconv.Atoi(word)
-		if err != nil || len(word) != 4 || year < 1 || year > now.Year() {
-			return c.reply(ctx, "Укажите год четырьмя цифрами до текущего включительно. Пример /wrapped 2026 Max.")
-		}
-		args = tail
-	}
 	var period domain.Period
 	var previous bool
-	if c.name == "duos" || c.name == "records" || c.name == "awards" {
-		word, tail := first(args)
+	word, tail := first(args)
+	year := now.Year()
+	if c.name == "wrapped" {
+		if word == "lastyear" {
+			year--
+			args = tail
+		} else if word == "year" {
+			args = tail
+		} else if word != "" && !strings.HasPrefix(word, "--") {
+			year, err = strconv.Atoi(word)
+			if err != nil || len(word) != 4 || year < 1 || year > now.Year() {
+				return c.reply(ctx, "Укажите год до текущего включительно, year или lastyear. Пример /wrapped 2026 Max.")
+			}
+			args = tail
+		}
+	} else if c.name == "duos" || c.name == "records" || c.name == "awards" || word == "year" || word == "lastyear" {
 		period, previous = calendarPeriod(word)
 		if period.Valid() {
 			args = tail
@@ -163,7 +170,11 @@ func (c command) analytics(ctx context.Context, players []domain.Player) error {
 	}
 	queryStart := start
 	if c.name == "profile" {
-		queryStart = start.AddDate(0, 0, -opts.days)
+		if period == domain.Year {
+			queryStart = start.In(zone).AddDate(-1, 0, 0)
+		} else {
+			queryStart = start.AddDate(0, 0, -opts.days)
+		}
 	}
 	playerIDs := ids(selected)
 	matches, err := c.Repo.Analytics(ctx, playerIDs, queryStart, end)

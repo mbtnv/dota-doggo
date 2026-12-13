@@ -220,7 +220,8 @@ func (w *Worker) ReportsOnce(ctx context.Context, period domain.Period) error {
 }
 
 func (w *Worker) reportsOnce(ctx context.Context, period domain.Period, now time.Time, outcomes map[int64]bool) error {
-	if !period.Valid() {
+	// Annual summaries are part of December's delivery, never a second job.
+	if !period.Valid() || period == domain.Year {
 		return errors.New("invalid report period")
 	}
 	repo := postgres.New(w.Pool)

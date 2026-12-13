@@ -192,7 +192,7 @@ func TestUpgradeBaselineOnePreservesDataAndDeliveryProgress(t *testing.T) {
 }
 
 func TestDeliverySchemaStillValidated(t *testing.T) {
-	for _, mutation := range []string{"DROP TABLE topic_poll_watch", "ALTER TABLE topic_poll_watch DROP COLUMN alerted_for", "DROP TABLE match_deliveries", "ALTER TABLE report_deliveries DROP COLUMN message_ids", "DROP TABLE player_rank_sync", "ALTER TABLE player_rank_history DROP CONSTRAINT player_rank_history_pkey"} {
+	for _, mutation := range []string{"DROP TABLE topic_poll_watch", "ALTER TABLE topic_poll_watch DROP COLUMN alerted_for", "DROP TABLE match_deliveries", "ALTER TABLE report_deliveries DROP COLUMN message_ids", "DROP TABLE player_rank_sync", "ALTER TABLE player_rank_history DROP CONSTRAINT player_rank_history_pkey", "DROP TABLE command_receipts", "ALTER TABLE command_receipts DROP CONSTRAINT command_receipts_pkey"} {
 		t.Run(mutation, func(t *testing.T) {
 			ctx, db, _ := testdb.Open(t, true)
 			if _, err := db.ExecContext(ctx, mutation); err != nil {
@@ -208,7 +208,7 @@ func TestDeliverySchemaStillValidated(t *testing.T) {
 func TestPollWatchUpgradesExistingVersionTwo(t *testing.T) {
 	ctx, db, _ := testdb.Open(t, true)
 	// Recreate the previous release's schema and a topic with an interrupted poll.
-	if _, err := db.ExecContext(ctx, `DROP TABLE topic_poll_watch;
+	if _, err := db.ExecContext(ctx, `DROP TABLE topic_poll_watch, command_receipts;
 		DROP TABLE player_rank_history, player_rank_sync;
 		DROP INDEX ix_player_matches_ranked_activity;
 		DELETE FROM goose_db_version WHERE version_id>=3;
@@ -236,9 +236,9 @@ func TestPollWatchUpgradesExistingVersionTwo(t *testing.T) {
 
 func TestRankHistoryUpgradesVersionThree(t *testing.T) {
 	ctx, db, _ := testdb.Open(t, true)
-	if _, err := db.ExecContext(ctx, `DROP TABLE player_rank_history, player_rank_sync;
+	if _, err := db.ExecContext(ctx, `DROP TABLE player_rank_history, player_rank_sync, command_receipts;
 		DROP INDEX ix_player_matches_ranked_activity;
-		DELETE FROM goose_db_version WHERE version_id=4;
+		DELETE FROM goose_db_version WHERE version_id>=4;
 		INSERT INTO players(id,dota_account_id,display_name,created_at) VALUES(1,123,'Player',now())`); err != nil {
 		t.Fatal(err)
 	}
@@ -254,5 +254,29 @@ func TestRankHistoryUpgradesVersionThree(t *testing.T) {
 	var tier int
 	if err := db.QueryRowContext(ctx, "SELECT rank_tier FROM player_rank_history WHERE player_id=1").Scan(&tier); err != nil || tier != 54 {
 		t.Fatal(tier, err)
+	}
+}
+
+func TestCommandReceiptsUpgradeFromFourAndRepeat(t *testing.T) {
+	ctx, db, _ := testdb.Open(t, true)
+	if _, err := db.ExecContext(ctx, `DROP TABLE command_receipts;
+		DELETE FROM goose_db_version WHERE version_id>=5;
+		INSERT INTO players(id,dota_account_id,display_name,created_at) VALUES(1,123,'Player',now());
+		INSERT INTO player_rank_history VALUES(1,now(),54)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO command_receipts(bot_id,chat_id,message_id) VALUES(1,-2,3)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrations.Up(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM command_receipts CROSS JOIN player_rank_history
+		WHERE bot_id=1 AND chat_id=-2 AND message_id=3 AND rank_tier=54`).Scan(&count); err != nil || count != 1 {
+		t.Fatal(count, err)
 	}
 }

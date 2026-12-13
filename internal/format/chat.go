@@ -17,7 +17,7 @@ func PlayerParts(players []domain.Player) ([]string, error) {
 }
 
 func LeaderParts(summaries []domain.Summary, period domain.Period, zone string) ([]string, error) {
-	title := map[domain.Period]string{domain.Day: "Лидеры дня", domain.Week: "Лидеры недели", domain.Month: "Лидеры месяца"}[period]
+	title := map[domain.Period]string{domain.Day: "Лидеры дня", domain.Week: "Лидеры недели", domain.Month: "Лидеры месяца", domain.Year: "Лидеры года"}[period]
 	header := "<h2>🏆 " + title + "</h2>"
 	if len(summaries) > 0 {
 		s := summaries[0]

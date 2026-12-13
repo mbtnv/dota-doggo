@@ -33,10 +33,13 @@ func TestTurboAwardsStayWithTheirRowsAcrossPages(t *testing.T) {
 			t.Fatal(p.ID)
 		}
 	}
-	for _, part := range parts {
+	for i, part := range parts {
 		msg, err := DecodeMessagePart(part)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !strings.Contains(msg.HTML, fmt.Sprintf("Часть %d из %d", i+1, len(parts))) {
+			t.Fatalf("missing page number on part %d", i+1)
 		}
 		if length, err := HTMLLength(msg.HTML); err != nil || length > TelegramTextLimit || strings.Count(msg.HTML, "<table ") != 1 || strings.Count(msg.HTML, "</table>") != 1 {
 			t.Fatal(length, err)

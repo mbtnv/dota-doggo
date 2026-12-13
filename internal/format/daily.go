@@ -24,7 +24,7 @@ func (f Formatter) ReportParts(summaries []domain.Summary, period domain.Period,
 		return nil, err
 	}
 	start, end := summaries[0].Start, summaries[0].End
-	title := map[domain.Period]string{domain.Day: "Дневной отчёт", domain.Week: "Недельный отчёт", domain.Month: "Месячный отчёт"}[period]
+	title := map[domain.Period]string{domain.Day: "Дневной отчёт", domain.Week: "Недельный отчёт", domain.Month: "Месячный отчёт", domain.Year: "Годовой отчёт"}[period]
 	if title == "" {
 		return nil, fmt.Errorf("unknown report period")
 	}

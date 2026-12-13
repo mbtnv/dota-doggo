@@ -24,41 +24,41 @@ var helpSections = []helpSection{
 		{name: "last", summary: "Последние матчи", args: "[число] [игрок]",
 			note:     "По умолчанию 5 матчей, можно от 1 до 10. Перед числовым ID укажи количество. В общей карточке видны все участники из этой темы.",
 			examples: []string{"3 Max", "5 123456789"}},
-		{name: "profile", filters: rollingFilters, summary: "Форма, медаль, соло и пати", args: "[фильтры] игрок",
-			note:     "Бот сравнит винрейт с предыдущим периодом той же длины и покажет последние 10 результатов в каждом режиме.",
+		{name: "profile", filters: rollingFilters, summary: "Форма, медаль, соло и пати", args: "[year|lastyear] [фильтры] игрок",
+			note:     "Бот сравнит винрейт с предыдущим периодом и покажет до 10 последних результатов в каждом режиме. Для годовой выборки сравнение идёт с предыдущим календарным годом.",
 			examples: []string{"Max", "--days=60 --mode=ranked Max"}},
-		{name: "heroes", filters: rollingFilters, summary: "Игры, винрейт и KDA по героям", args: "[фильтры] игрок",
+		{name: "heroes", filters: rollingFilters, summary: "Игры, винрейт и KDA по героям", args: "[year|lastyear] [фильтры] игрок",
 			examples: []string{"Max", "--mode=turbo 123456789"}},
-		{name: "session", filters: rollingFilters, summary: "Последняя сессия каждого игрока", args: "[фильтры] [игрок]",
+		{name: "session", filters: rollingFilters, summary: "Последняя сессия каждого игрока", args: "[year|lastyear] [фильтры] [игрок]",
 			note:     "Перерыв больше 90 минут начинает новую сессию. Полночь её не прерывает. Каждый режим считается отдельно.",
 			examples: []string{"Max", "--mode=normal"}},
 	}},
 	{title: "🤝 Сравнение и пары", entries: []helpEntry{
-		{name: "compare", filters: rollingFilters, summary: "Как играете вместе и друг против друга", args: "[фильтры] игрок | игрок",
+		{name: "compare", filters: rollingFilters, summary: "Как играете вместе и друг против друга", args: "[year|lastyear] [фильтры] игрок | игрок",
 			note:     "Укажи двух разных игроков. Если в имени есть пробелы, раздели игроков знаком |.",
 			examples: []string{"Max Sega", "mid carry | hard support", "--days=90 --mode=ranked Max Sega"}},
 		{name: "duos", standalone: true, filters: calendarFilters, summary: "Пары от трёх игр на одной стороне", args: "[период] [фильтры]",
 			note:     "По умолчанию за 30 дней. Раскрой пару, чтобы увидеть результаты каждого в остальных матчах. Встречи друг против друга не учитываются.",
-			examples: []string{"month", "lastweek --mode=turbo"}},
+			examples: []string{"month", "lastweek --mode=turbo", "year"}},
 	}},
 	{title: "📊 Отчёты и лидеры", entries: []helpEntry{
 		{name: "report", filters: periodFilters, summary: "Итоги темы или одного игрока", args: "период [--mode=режим] [игрок]",
-			note:     "Общий отчёт за неделю или месяц включает награды. Медаль и показатели игрока видны в подробностях.",
-			examples: []string{"week", "yesterday Max", "lastweek --mode=turbo"}},
+			note:     "Общий отчёт за неделю, месяц или год включает награды. Медаль и показатели игрока видны в подробностях.",
+			examples: []string{"week", "yesterday Max", "lastweek --mode=turbo", "year"}},
 		{name: "leaders", filters: periodFilters, summary: "Топ-10 по винрейту в каждом режиме", args: "период [--mode=режим]",
 			note:     "При равном винрейте бот сравнит число побед, затем число игр.",
-			examples: []string{"day", "lastmonth --mode=ranked"}},
+			examples: []string{"day", "lastmonth --mode=ranked", "year --mode=ranked"}},
 		{name: "wrapped", standalone: true, filters: helpModes, summary: "Итоги года для компании или игрока", args: "[год] [--mode=режим] [игрок]",
-			note:     "Без аргументов бот покажет текущий год для всей темы. Для личного отчёта укажи год перед именем. Общий матч учитывается в сводке один раз.",
-			examples: []string{"2026 Max", "2026 --mode=turbo"}},
+			note:     "Без аргументов бот покажет текущий год для всей темы. Перед именем укажи year, lastyear или год цифрами. Общий матч учитывается в сводке один раз.",
+			examples: []string{"year Max", "lastyear --mode=turbo", "2026 Max"}},
 	}},
 	{title: "🏆 Награды и рекорды", entries: []helpEntry{
-		{name: "awards", filters: calendarFilters, summary: "Награды за период, включая «Турбовоина»", args: "[период] [фильтры]",
+		{name: "awards", filters: calendarFilters, summary: "Награды за выбранный период", args: "[период] [фильтры]",
 			note:     "Без периода берётся текущая неделя. «Турбовоин» достаётся всем, кто сыграл больше всего матчей Turbo. Хватит одной игры. В рейтинге и обычных матчах номинации начинаются с пяти игр. События без наград.",
-			examples: []string{"lastweek", "month --mode=turbo"}},
+			examples: []string{"lastweek", "month --mode=turbo", "year"}},
 		{name: "records", standalone: true, filters: calendarFilters, summary: "Рекорды со ссылками на матчи", args: "[период] [фильтры]",
 			note:     "Без периода берётся вся сохранённая история. При равенстве бот покажет первый матч с этим результатом.",
-			examples: []string{"month", "--days=90 --mode=normal"}},
+			examples: []string{"year", "--days=90 --mode=normal"}},
 	}},
 	{title: "⚙️ Управление темой", admin: true, entries: []helpEntry{
 		{name: "track", summary: "Добавить игрока по ID или ссылке", args: "ID или URL [имя]",
@@ -82,15 +82,15 @@ var helpSections = []helpSection{
 	}},
 }
 
-const helpPeriods = "Текущие периоды — <code>day</code>, <code>week</code>, <code>month</code>.<br>Завершённые — <code>yesterday</code>, <code>lastweek</code>, <code>lastmonth</code>."
+const helpPeriods = "Текущие периоды — <code>day</code>, <code>week</code>, <code>month</code>, <code>year</code>.<br>Завершённые — <code>yesterday</code>, <code>lastweek</code>, <code>lastmonth</code>, <code>lastyear</code>."
 const helpModes = "Выбери один режим или оставь все раздельно.<br><code>--mode=ranked</code> — рейтинг<br><code>--mode=normal</code> — обычные<br><code>--mode=turbo</code> — Turbo<br><code>--mode=event</code> — события"
 const helpDays = "<code>--days=30</code> — последние 30 дней. Можно от 1 до 365."
 const periodFilters = helpPeriods + "<br>" + helpModes
-const rollingFilters = "По умолчанию за 30 дней. Другой срок от 1 до 365 дней можно указать так — <code>--days=60</code>.<br>" + helpModes
+const rollingFilters = "По умолчанию за 30 дней. Выбери <code>year</code>, <code>lastyear</code> или от 1 до 365 дней, например <code>--days=60</code>.<br>" + helpModes
 const calendarFilters = helpPeriods + "<br>Вместо периода можно задать число дней. " + helpDays + "<br>" + helpModes
 const helpPlayers = "Используй псевдоним, заданный при добавлении, или ID из /players."
 const helpFilters = "<p><b>Порядок аргументов</b><br>После команды укажи период, затем фильтры и игрока, если нужны.<br><code>/report week --mode=turbo Max</code><br><code>/profile --days=60 Max</code></p>" +
-	"<p>" + helpPeriods + "<br>Подходят для /report, /leaders, /duos, /awards и /records.</p>" +
+	"<p>" + helpPeriods + "<br>Подходят для /report, /leaders, /duos, /awards и /records. <code>year</code> и <code>lastyear</code> также доступны в /profile, /heroes, /session, /compare и /wrapped.</p>" +
 	"<p>" + helpDays + " Доступно для /profile, /heroes, /compare, /session, /duos, /awards и /records. Выбери дни или календарный период.</p>" +
 	"<p>" + helpModes + "</p>"
 

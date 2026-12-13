@@ -39,7 +39,7 @@ func runBot(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if !me.IsBot || me.Username == "" {
+	if !me.IsBot || me.Username == "" || me.ID <= 0 {
 		return errors.New("Telegram token does not identify a bot")
 	}
 	repo := postgres.New(pool)
@@ -61,7 +61,7 @@ func runBot(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer monitor.Close()
-	handler := bot.Handler{Repo: repo, Telegram: tg, API: api, Jobs: jobs, Username: me.Username, DefaultTimezone: cfg.DefaultTimezone, AllowedUserIDs: cfg.AllowedUserIDs, AdminCheck: cfg.TelegramAdminCheck, PollInterval: cfg.PollInterval}
+	handler := bot.Handler{BotID: me.ID, Repo: repo, Telegram: tg, API: api, Jobs: jobs, Username: me.Username, DefaultTimezone: cfg.DefaultTimezone, AllowedUserIDs: cfg.AllowedUserIDs, AdminCheck: cfg.TelegramAdminCheck, PollInterval: cfg.PollInterval}
 	log.Info("Telegram polling started", "bot_username", me.Username)
 	return tg.PollObserved(ctx, handler.Handle, log, func(err error) { monitor.Complete(err, 0) })
 }

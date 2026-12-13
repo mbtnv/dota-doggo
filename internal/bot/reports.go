@@ -8,7 +8,7 @@ import (
 	"dota-doggo/internal/format"
 )
 
-func (c command) last(ctx context.Context, players []domain.Player) error {
+func (c *command) last(ctx context.Context, players []domain.Player) error {
 	count, filter, message := countFilter(c.args, 5, 10)
 	if message != "" {
 		return c.reply(ctx, "Использование: /last [1–10] [account ID или alias]")
@@ -49,7 +49,7 @@ func (c command) last(ctx context.Context, players []domain.Player) error {
 	return c.send(ctx, parts)
 }
 
-func (c command) report(ctx context.Context, players []domain.Player) error {
+func (c *command) report(ctx context.Context, players []domain.Player) error {
 	periodText, args := first(c.args)
 	period, previous := calendarPeriod(periodText)
 	options, filter, notice := parseOptions(args)
@@ -57,7 +57,7 @@ func (c command) report(ctx context.Context, players []domain.Player) error {
 		return c.reply(ctx, notice)
 	}
 	if !period.Valid() || options.days != 0 || (c.name == "leaders" && filter != "") {
-		return c.reply(ctx, "Укажите период: day, week или month.")
+		return c.reply(ctx, "Укажите период — day, week, month, year, yesterday, lastweek, lastmonth или lastyear.")
 	}
 	selected, message := choose(players, filter)
 	if message != "" {
@@ -113,7 +113,7 @@ func (c command) report(ctx context.Context, players []domain.Player) error {
 	if err != nil {
 		return err
 	}
-	messages, err := c.Telegram.SendMessageParts(ctx, c.topic, parts)
+	messages, err := c.deliver(ctx, parts)
 	if err != nil {
 		return err
 	}

@@ -56,6 +56,10 @@ func TestAnalyticsAcrossModesAndCommands(t *testing.T) {
 	add(8, 1, 1, 22, 12, true, now.Add(-2*time.Hour))
 	add(9, 1, 1, 19, 0, false, now.Add(-26*time.Hour))
 	add(10, 0, 0, 22, 7, false, now.AddDate(0, 0, -40))
+	// Midnight in Moscow is still the previous year in UTC.
+	first := time.Date(2025, 12, 31, 21, 0, 0, 0, time.UTC)
+	add(11, 0, 0, 23, 0, false, first)
+	add(12, 1, 1, 23, 0, true, first.Add(-time.Second))
 	for i := range 6 {
 		add(int64(50+i), 2, 3, 23, 0, false, now.Add(-time.Hour))
 	}
@@ -89,6 +93,22 @@ func TestAnalyticsAcrossModesAndCommands(t *testing.T) {
 	command("/duos month", "Max &lt;carry&gt; + Sega &amp; Fox", "3–0", "в остальных матчах", "Sega &amp; Fox · 0–1")
 	command("/session --mode=ranked 123", "4 ч 00 мин")
 	command("/records --mode=ranked", "/matches/10", "Убийства · 10")
+	command("/records year --mode=turbo", "Убийства · 11")
+	command("/records lastyear --mode=turbo", "Убийства · 12")
+	command("/awards year", "Турбовоин", "3 матча в Turbo")
+	command("/awards lastyear", "Sega &amp; Fox", "1 матч в Turbo")
+	command("/duos year", "Max &lt;carry&gt; + Sega &amp; Fox", "3–0")
+	command("/profile year --mode=ranked 123", "4–1")
+	command("/heroes lastyear 124", "Invoker", "1–0")
+	command("/compare year --mode=ranked 123 124", "Вместе 3–0")
+	command("/session lastyear 124", "1 ч 00 мин")
+	command("/leaders year --mode=ranked", "Лидеры года", "4–1")
+	command("/leaders lastyear", "Лидеры года", "Sega &amp; Fox")
+	command("/report year --mode=turbo", "Годовой отчёт", "01.01.2026 — 31.12.2026", "3 матча в Turbo")
+	command("/report lastyear 124", "Годовой отчёт", "01.01.2025 — 31.12.2025", "1–0")
+	command("/awards year --days=60", "календарный период или --days")
+	command("/wrapped year", "Итоги 2026 года")
+	command("/wrapped lastyear", "Итоги 2025 года")
 	command("/wrapped", "Итоги 2026 года", "Общих — 4", "5 матчей · 5 ч 00 мин", "Турбовоин")
 	if html := command("/wrapped 2026 Max <carry>", "Max &lt;carry&gt;", "Любимый герой"); strings.Contains(html, "Sega") || strings.Contains(html, "Турбовоин") {
 		t.Fatal("personal wrapped leaked group results", html)

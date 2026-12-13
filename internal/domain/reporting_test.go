@@ -87,7 +87,7 @@ func TestInvalidPeriodAndTimezone(t *testing.T) {
 	for _, tc := range []struct {
 		period Period
 		zone   string
-	}{{"year", "UTC"}, {Day, "Bad/Zone"}} {
+	}{{"quarter", "UTC"}, {Day, "Bad/Zone"}} {
 		if _, _, err := tc.period.Bounds(time.Now(), tc.zone, false); err == nil {
 			t.Fatalf("accepted %#v", tc)
 		}
