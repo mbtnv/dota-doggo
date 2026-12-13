@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"dota-doggo/internal/domain"
@@ -20,7 +21,7 @@ type Repository interface {
 	AddPlayer(context.Context, int64, int64, *string, *int64) (bool, error)
 	RemovePlayer(context.Context, int64, string) (bool, error)
 	Players(context.Context, int64) ([]domain.Player, error)
-	Matches(context.Context, []int64, time.Time, time.Time) ([]domain.Match, error)
+	Analytics(context.Context, []int64, time.Time, time.Time) ([]domain.Match, error)
 	RankSummaries(context.Context, []int64, time.Time, time.Time) (map[int64]domain.RankSummary, error)
 	RecentMatches(context.Context, []int64, []int64, int) ([]domain.Match, error)
 	Overview(context.Context, []int64) (domain.MatchesOverview, error)
@@ -53,26 +54,6 @@ type Handler struct {
 	PollInterval              time.Duration
 }
 
-const help = `<b>dota-doggo</b>
-/help — справка
-/limits — лимиты OpenDota
-
-В группе или topic:
-/players — список игроков
-/status — состояние topic и история
-/report &lt;day|week|month&gt; [id или alias] — текущий период
-/last [1–10] [id или alias] — последние матчи
-/leaders &lt;day|week|month&gt; — топ по winrate
-
-Управление (администраторы или allowlist):
-/track &lt;id или URL&gt; [alias] — добавить игрока
-/untrack &lt;id или alias&gt; — убрать игрока
-/set_timezone &lt;TZ&gt; — например Europe/Moscow
-/pause, /resume — остановить или возобновить опрос
-/resync [1–365 дней] [id или alias] — обновить историю
-
-История и ручные отчёты доступны во время паузы.`
-
 type access int
 
 const (
@@ -102,6 +83,14 @@ var commands = map[string]struct {
 	"status":       {"⚙️ Состояние бота", group, withPlayers(command.status)},
 	"report":       {"📊 Отчёт", group, withPlayers(command.report)},
 	"leaders":      {"🏆 Лидеры", group, withPlayers(command.report)},
+	"profile":      {"👤 Профиль", group, withPlayers(command.analytics)},
+	"heroes":       {"🦸 Герои", group, withPlayers(command.analytics)},
+	"compare":      {"⚔️ Сравнение", group, withPlayers(command.analytics)},
+	"duos":         {"🤝 Сыгранность", group, withPlayers(command.analytics)},
+	"session":      {"🌙 Последние сессии", group, withPlayers(command.analytics)},
+	"records":      {"🏆 Рекорды", group, withPlayers(command.analytics)},
+	"awards":       {"🐕 Награды", group, withPlayers(command.analytics)},
+	"wrapped":      {"🐾 Итоги года", group, withPlayers(command.analytics)},
 	"last":         {"🎮 Последние матчи", group, withPlayers(command.last)},
 	"track":        {"👤 Отслеживание игрока", management, command.track},
 	"untrack":      {"👤 Отслеживание игрока", management, withPlayers(command.untrack)},
@@ -201,7 +190,17 @@ func (c command) reply(ctx context.Context, text string) error {
 }
 
 func (c command) help(ctx context.Context) error {
-	return c.reply(ctx, help)
+	// A pasted command is documentation input only. Never dispatch it.
+	name, _ := first(c.args)
+	name = strings.TrimPrefix(strings.ToLower(name), "/")
+	if base, mention, ok := strings.Cut(name, "@"); ok && strings.EqualFold(mention, c.Username) {
+		name = base
+	}
+	parts, err := format.HelpParts(name, c.AdminCheck)
+	if err != nil {
+		return err
+	}
+	return c.send(ctx, parts)
 }
 
 func (c command) players(ctx context.Context, players []domain.Player) error {

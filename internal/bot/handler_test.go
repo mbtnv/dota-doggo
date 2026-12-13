@@ -149,7 +149,7 @@ func TestCommandAccessBeforeTopicLookup(t *testing.T) {
 			}
 		})
 	}
-	for _, name := range []string{"players", "status", "last", "report", "leaders"} {
+	for _, name := range []string{"players", "status", "last", "report", "leaders", "profile", "heroes", "session", "awards", "records", "duos", "compare", "wrapped"} {
 		t.Run(name, func(t *testing.T) {
 			repo, tg := &fakeRepository{}, &fakeTelegram{}
 			h := Handler{Repo: repo, Telegram: tg, AdminCheck: true}

@@ -13,6 +13,9 @@ type Calculator interface{ Calculate(Match) (Statistic, bool) }
 type Govnoedstvo struct{}
 
 func (Govnoedstvo) Calculate(m Match) (Statistic, bool) {
+	if m.Mode() == Event {
+		return Statistic{}, false
+	}
 	impact := float64(m.Kills+m.Assists) - float64(m.Deaths)*1.25
 	normalized := min(max(impact/15, 0), 1)
 	percent := int(math.RoundToEven((1 - normalized) * 100))

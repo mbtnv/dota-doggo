@@ -145,7 +145,20 @@ func (w *Worker) prepareMatch(ctx context.Context, tx *postgres.Store, topic dom
 	if !ready {
 		return true, nil
 	}
-	parts, err := w.Formatter.MatchParts(groups[0], constants, topic.Timezone)
+	var highlight domain.Highlight
+	if matches[0].Mode() != domain.Event {
+		end := matches[0].EndTime
+		ids := make([]int64, 0, len(matches))
+		for _, m := range matches {
+			ids = append(ids, m.PlayerID)
+		}
+		history, err := tx.Analytics(ctx, ids, end.AddDate(0, 0, -90), end.Add(time.Microsecond))
+		if err != nil {
+			return false, err
+		}
+		highlight = domain.HighlightFor(matches, history)
+	}
+	parts, err := w.Formatter.NotificationParts(groups[0], constants, topic.Timezone, highlight)
 	if err != nil {
 		return false, err
 	}
@@ -209,7 +222,7 @@ func (w *Worker) prepareReport(ctx context.Context, tx *postgres.Store, topic do
 	}
 	period := domain.Period(d.Period)
 	ids := playerIDs(players)
-	matches, err := tx.Matches(ctx, ids, d.Start, d.End)
+	matches, err := tx.Analytics(ctx, ids, d.Start, d.End)
 	if err != nil {
 		return false, err
 	}
@@ -217,10 +230,32 @@ func (w *Worker) prepareReport(ctx context.Context, tx *postgres.Store, topic do
 	if err != nil {
 		return false, err
 	}
-	summaries := domain.ReportSummaries(players, period, d.Start, d.End, matches, ranks)
+	summaries := domain.ReportSummaries(players, period, d.Start, d.End, matches, ranks, true)
 	parts, err := w.Formatter.ReportParts(summaries, period, constants, topic.Timezone)
 	if err != nil {
 		return false, err
+	}
+	// Anchor the year to the queued December, including delayed deliveries.
+	// The same snapshot and acknowledgement sequence cover both reports.
+	if period == domain.Month {
+		zone, err := time.LoadLocation(topic.Timezone)
+		if err != nil {
+			return false, err
+		}
+		month := d.Start.In(zone).AddDate(0, 0, 14)
+		if month.Month() == time.December {
+			start := time.Date(month.Year(), 1, 1, 0, 0, 0, 0, zone)
+			year, err := tx.Analytics(ctx, ids, start, d.End)
+			if err != nil {
+				return false, err
+			}
+			a := format.Analysis{Players: players, Constants: constants, Start: start, Zone: topic.Timezone}
+			wrapped, err := a.WrappedParts(domain.ByMode(year, ""), true)
+			if err != nil {
+				return false, err
+			}
+			parts = append(parts, wrapped...)
+		}
 	}
 	return false, tx.PrepareReportDelivery(ctx, d.ID, parts)
 }

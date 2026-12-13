@@ -74,7 +74,9 @@ type Summary struct {
 	WorstStreak   int       `json:"worst_streak"`
 	TopHeroes     [][2]int  `json:"top_heroes"`
 
-	Rank *RankSummary `json:"-"`
+	Rank   *RankSummary `json:"-"`
+	Mode   Mode         `json:"-"`
+	Awards []Award      `json:"-"`
 }
 
 // Summarize filters by player and half-open interval itself, so callers cannot

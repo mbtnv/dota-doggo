@@ -6,28 +6,74 @@ import (
 )
 
 func TopicSummaries(players []Player, period Period, start, end time.Time, matches []Match, excludeEmpty bool) []Summary {
-	return topicSummaries(players, period, start, end, matches, nil, excludeEmpty)
+	return topicSummaries(players, period, start, end, matches, nil, excludeEmpty, false)
 }
 
-func ReportSummaries(players []Player, period Period, start, end time.Time, matches []Match, ranks map[int64]RankSummary) []Summary {
-	return topicSummaries(players, period, start, end, matches, ranks, period == Day)
+func ReportSummaries(players []Player, period Period, start, end time.Time, matches []Match, ranks map[int64]RankSummary, group bool) []Summary {
+	return topicSummaries(players, period, start, end, matches, ranks, period == Day, group && period != Day)
 }
 
-func topicSummaries(players []Player, period Period, start, end time.Time, matches []Match, ranks map[int64]RankSummary, excludeEmpty bool) []Summary {
-	byPlayer := make(map[int64][]Match)
-	for _, m := range matches {
-		byPlayer[m.PlayerID] = append(byPlayer[m.PlayerID], m)
-	}
-	var out []Summary
+func topicSummaries(players []Player, period Period, start, end time.Time, matches []Match, ranks map[int64]RankSummary, excludeEmpty, awards bool) []Summary {
+	tracked := make(map[int64]bool)
 	for _, p := range players {
-		s := Summarize(p, period, start, end, byPlayer[p.ID])
-		rank, hasRank := ranks[p.ID]
-		if hasRank {
-			s.Rank = &rank
+		tracked[p.ID] = true
+	}
+	var selected []Match
+	for _, m := range matches {
+		if tracked[m.PlayerID] && !m.EndTime.Before(start) && m.EndTime.Before(end) {
+			selected = append(selected, m)
 		}
-		if !excludeEmpty || s.Matches > 0 || rank.Changes > 0 {
+	}
+	groups := ByMode(selected, "")
+	seen := make(map[int64]bool)
+	var out []Summary
+	for _, mode := range Modes {
+		games := groups[mode]
+		byPlayer := games.ByPlayer()
+		badges := make(map[int64][]Award)
+		if awards {
+			for _, a := range games.Awards(players) {
+				badges[a.PlayerID] = append(badges[a.PlayerID], a)
+			}
+		}
+		for _, p := range players {
+			if len(byPlayer[p.ID]) == 0 {
+				continue
+			}
+			s := Summarize(p, period, start, end, byPlayer[p.ID])
+			s.Mode, s.Awards = mode, badges[p.ID]
+			if rank, ok := ranks[p.ID]; ok && !seen[p.ID] {
+				s.Rank = &rank
+			}
+			seen[p.ID] = true
 			out = append(out, s)
 		}
+	}
+	for _, p := range players {
+		rank, ok := ranks[p.ID]
+		if seen[p.ID] || (excludeEmpty && rank.Changes == 0) {
+			continue
+		}
+		s := Summarize(p, period, start, end, nil)
+		if ok {
+			s.Rank = &rank
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+// ModeLeaders restarts the ranking for every queue.
+func ModeLeaders(summaries []Summary, limit int) []Summary {
+	var out []Summary
+	for _, mode := range Modes {
+		var rows []Summary
+		for _, s := range summaries {
+			if s.Mode == mode {
+				rows = append(rows, s)
+			}
+		}
+		out = append(out, Leaders(rows, limit)...)
 	}
 	return out
 }

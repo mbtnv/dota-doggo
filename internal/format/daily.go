@@ -32,24 +32,48 @@ func (f Formatter) ReportParts(summaries []domain.Summary, period domain.Period,
 	if period != domain.Day {
 		date += " — " + end.In(loc).AddDate(0, 0, -1).Format("02.01.2006")
 	}
-	header := fmt.Sprintf("<h2>🐾 %s</h2><p><b>%s</b> · %s</p><p>Игроков: %d · Результаты по игрокам</p>", title, date, escape(zone), len(summaries))
+	players := map[int64]string{}
+	for _, s := range summaries {
+		players[s.PlayerID] = escape(s.Label)
+	}
+	header := fmt.Sprintf("<h2>🐾 %s</h2><p><b>%s</b> · %s</p><p>Игроков: %d · По режимам</p>", title, date, escape(zone), len(players))
 	footer := fmt.Sprintf("<footer>Период: %s — %s. Матчи учитываются по времени окончания.</footer>", escape(Datetime(start, zone)), escape(Datetime(end, zone)))
 	hasRanks := slices.ContainsFunc(summaries, func(s domain.Summary) bool { return s.Rank != nil })
-	tableHead := "<th>Игрок</th><th>Игры</th><th>В–П</th><th>WR</th>"
+	tableHead := "<th>Игрок</th><th>Режим</th><th>Игры</th><th>В–П</th><th>WR</th>"
 	if hasRanks {
 		tableHead += "<th>Ранг OpenDota</th>"
 	}
 	var entries []richEntry
+	rankShown := map[int64]bool{}
 	for _, s := range summaries {
-		row := fmt.Sprintf("<td>%s</td><td>%d</td><td>%d–%d</td><td>%.0f%%</td>", escape(s.Label), s.Matches, s.Wins, s.Losses, s.Winrate)
+		row := fmt.Sprintf("<td>%s</td><td>%s</td><td>%d</td><td>%d–%d</td><td>%.0f%%</td>", escape(s.Label), modeLabel(s.Mode), s.Matches, s.Wins, s.Losses, s.Winrate)
+		if s.Matches == 0 {
+			row = cells(escape(s.Label), "—", "0", "—", "—")
+		}
 		if hasRanks {
 			rank := rankLine(s.Rank)
+			if rankShown[s.PlayerID] {
+				rank = "—"
+			}
+			rankShown[s.PlayerID] = true
 			if s.Rank != nil && s.Rank.SyncPending {
 				rank += " · ожидает обновления"
 			}
 			row += "<td>" + escape(rank) + "</td>"
 		}
-		entries = append(entries, richEntry{row: row, details: f.summaryDetails(s, c, zone)})
+		var badges []string
+		for _, a := range s.Awards {
+			badge := awardName(a.Kind) + " · " + awardValue(a)
+			if a.Kind == domain.BestDuo {
+				badge = awardName(a.Kind) + " с " + players[a.PartnerID] + " · " + awardValue(a)
+			}
+			badges = append(badges, badge)
+		}
+		extra := ""
+		if len(badges) > 0 {
+			extra = "<p>" + modeLabel(s.Mode) + " · <b>" + escape(s.Label) + "</b><br>" + strings.Join(badges, "<br>") + "</p>"
+		}
+		entries = append(entries, richEntry{row: row, details: extra + f.summaryDetails(s, c, zone)})
 	}
 	return richTableParts(header, tableHead, entries, footer)
 }
@@ -64,7 +88,17 @@ func (f Formatter) summaryDetails(s domain.Summary, c domain.Constants, zone str
 	if top == "" {
 		top = "нет данных"
 	}
-	fmt.Fprintf(&b, "<details><summary>%s · подробности</summary><p><b>Матчи:</b> %d · Победы: %d · Поражения: %d · Винрейт: %.2f%%</p><p><b>Средние K / D / A:</b> %.1f / %.1f / %.1f</p><p><b>GPM / XPM:</b> %.0f / %.0f · <b>Урон героям:</b> %.0f</p><p><b>Средняя длительность:</b> %.1f мин</p><p><b>Лучшие серии:</b> %d побед / %d поражений</p><p><b>Герои:</b> %s</p>", escape(s.Label), s.Matches, s.Wins, s.Losses, s.Winrate, s.AvgKills, s.AvgDeaths, s.AvgAssists, s.AvgGPM, s.AvgXPM, s.AvgHeroDamage, s.AvgDuration, s.BestStreak, s.WorstStreak, escape(top))
+	label := escape(s.Label)
+	if s.Mode != "" {
+		label += " · " + modeLabel(s.Mode)
+	}
+	fmt.Fprintf(&b, "<details><summary>%s · подробности</summary><p><b>Матчи:</b> %d · Победы: %d · Поражения: %d · Винрейт: %.2f%%</p>", label, s.Matches, s.Wins, s.Losses, s.Winrate)
+	if s.Mode != domain.Event && s.Matches > 0 {
+		fmt.Fprintf(&b, "<p><b>Средние K / D / A:</b> %.1f / %.1f / %.1f</p><p><b>GPM / XPM:</b> %.0f / %.0f · <b>Урон героям:</b> %.0f</p>", s.AvgKills, s.AvgDeaths, s.AvgAssists, s.AvgGPM, s.AvgXPM, s.AvgHeroDamage)
+	}
+	if s.Matches > 0 {
+		fmt.Fprintf(&b, "<p><b>Средняя длительность:</b> %.1f мин</p><p><b>Лучшие серии:</b> %d побед / %d поражений</p><p><b>Герои:</b> %s</p>", s.AvgDuration, s.BestStreak, s.WorstStreak, escape(top))
+	}
 	if s.Rank != nil && s.Rank.SyncedAt != nil {
 		fmt.Fprintf(&b, "<p><b>История ранга проверена:</b> %s</p>", escape(Datetime(*s.Rank.SyncedAt, zone)))
 	}

@@ -9,8 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const matchColumns = `player_id,match_id,start_time,end_time,hero_id,radiant_win,player_slot,kills,deaths,assists,gpm,xpm,
- hero_damage,tower_damage,hero_healing,last_hits,game_mode,lobby_type,party_size,raw_payload`
+const statsColumns = `player_id,match_id,start_time,end_time,hero_id,radiant_win,player_slot,kills,deaths,assists,gpm,xpm,
+ hero_damage,tower_damage,hero_healing,last_hits,game_mode,lobby_type,party_size`
+const matchColumns = statsColumns + ",raw_payload"
 
 func scanMatch(row pgx.Row) (domain.Match, error) {
 	var m domain.Match
@@ -72,6 +73,11 @@ func collectMatches(rows pgx.Rows, err error) ([]domain.Match, error) {
 }
 func (s *Store) Matches(ctx context.Context, playerIDs []int64, start, end time.Time) ([]domain.Match, error) {
 	return collectMatches(s.db.Query(ctx, "SELECT "+matchColumns+" FROM player_matches WHERE player_id=ANY($1) AND end_time >= $2 AND end_time < $3 ORDER BY end_time,match_id,player_id", playerIDs, start, end))
+}
+
+// Analytics omits the original API payloads, especially for all-time records.
+func (s *Store) Analytics(ctx context.Context, playerIDs []int64, start, end time.Time) ([]domain.Match, error) {
+	return collectMatches(s.db.Query(ctx, "SELECT "+statsColumns+",NULL::json FROM player_matches WHERE player_id=ANY($1) AND end_time >= $2 AND end_time < $3 ORDER BY end_time,match_id,player_id", playerIDs, start, end))
 }
 
 // RecentMatches limits unique matches, then includes all tracked participants.
